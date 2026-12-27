@@ -258,6 +258,18 @@ class GameApp {
   private phase: MissionPhase = 'title';
   private paused = false;
   private quality: QualityTier = 'ultra';
+  private wireframe = false;
+  private readonly wireframeBg = new THREE.Color(0x060b10);
+  private savedBackground: THREE.Color | THREE.Texture | THREE.CubeTexture | null = null;
+  private savedFog: THREE.Fog | THREE.FogExp2 | null = null;
+  private readonly meshWireMaterial = new THREE.MeshBasicMaterial({
+    color: 0xd0dce6,
+    wireframe: true,
+    fog: false,
+  });
+  private readonly savedMeshMaterials = new Map<THREE.Mesh, THREE.Material | THREE.Material[]>();
+  private readonly savedHiddenForWireframe: THREE.Object3D[] = [];
+  private savedShadowAutoUpdate = true;
   private missionDuration = TOTAL_MISSION_TIME;
   private baseWaveHeight = DEFAULT_WAVE_HEIGHT;
   private timeRemaining = TOTAL_MISSION_TIME;
@@ -480,6 +492,7 @@ class GameApp {
       onSetDuration: (sec) => this.setMissionDuration(sec),
       onSetWaveHeight: (meters) => this.setWaveHeight(meters),
       onToggleQuality: (q) => this.setQuality(q),
+      onToggleWireframe: () => this.toggleWireframe(),
       onToggleMute: () => this.toggleMute(),
     });
 
@@ -641,6 +654,75 @@ class GameApp {
     this.gtaoPass.enabled = q === 'ultra';
     this.bloomPass.resolution.set(Math.floor(window.innerWidth * 0.5), Math.floor(window.innerHeight * 0.5));
     this.bloomPass.enabled = true;
+  }
+
+  public toggleWireframe(): void {
+    this.setWireframe(!this.wireframe);
+  }
+
+  public setWireframe(enabled: boolean): void {
+    if (this.wireframe === enabled) return;
+    this.wireframe = enabled;
+
+    if (enabled) {
+      this.savedBackground = this.scene.background;
+      this.savedFog = this.scene.fog;
+      this.scene.background = this.wireframeBg;
+      this.scene.fog = null;
+
+      this.savedHiddenForWireframe.length = 0;
+      const hideIfVisible = (obj: THREE.Object3D | undefined) => {
+        if (obj && obj.visible) {
+          obj.visible = false;
+          this.savedHiddenForWireframe.push(obj);
+        }
+      };
+
+      hideIfVisible(this.sky.mesh);
+      hideIfVisible(this.wave.mistMesh);
+      hideIfVisible(this.waterSplashes.group);
+      hideIfVisible(this.particles.group);
+      if (this.ranger) {
+        for (const pm of this.ranger.plumeMeshes) hideIfVisible(pm);
+        for (const fc of this.ranger.floodCones) hideIfVisible(fc);
+      }
+      for (const s of this.salvageObjects) {
+        hideIfVisible(s.flareSprite);
+        hideIfVisible(s.beaconBeam);
+      }
+
+      this.savedShadowAutoUpdate = this.renderer.shadowMap.autoUpdate;
+      this.renderer.shadowMap.autoUpdate = false;
+
+      this.savedMeshMaterials.clear();
+      this.scene.traverse((obj) => {
+        if (obj instanceof THREE.Sprite || obj instanceof THREE.Points) {
+          hideIfVisible(obj);
+          return;
+        }
+        if (!(obj instanceof THREE.Mesh)) return;
+        this.savedMeshMaterials.set(obj, obj.material);
+        if (obj === this.wave.mainMesh) {
+          obj.material = this.wave.wireMaterial;
+        } else if (obj === this.ocean.waterMesh) {
+          obj.material = this.ocean.wireMaterial;
+        } else {
+          obj.material = this.meshWireMaterial;
+        }
+      });
+    } else {
+      this.scene.background = this.savedBackground;
+      this.scene.fog = this.savedFog;
+      this.renderer.shadowMap.autoUpdate = this.savedShadowAutoUpdate;
+      for (const [mesh, prevMat] of this.savedMeshMaterials.entries()) {
+        mesh.material = prevMat;
+      }
+      this.savedMeshMaterials.clear();
+      for (const obj of this.savedHiddenForWireframe) {
+        obj.visible = true;
+      }
+      this.savedHiddenForWireframe.length = 0;
+    }
   }
 
   private toggleMute(): void {
@@ -1266,7 +1348,11 @@ class GameApp {
 
     // Freeze simulation, timers, physics, and audio while paused
     if (this.paused && (this.phase === 'playing' || this.phase === 'launching')) {
-      this.composer.render();
+      if (this.wireframe) {
+        this.renderer.render(this.scene, this.camera);
+      } else {
+        this.composer.render();
+      }
       this.syncHud(false, this.wave.getWaveDistance(this.astronautCtrl.position.z), null, null);
       return;
     }
@@ -1442,8 +1528,10 @@ class GameApp {
     this.worldWetness.uWaterLevel.value = 0.03 + localSurgeH * 0.5;
     this.worldWetness.uSplashHeight.value = Math.max(0, drawDown * 0.14 + (this.director.surgeStrength * 0.35));
 
-    // Update GPU water simulation centered on player
-    this.waterSim.update(this.renderer, this.astronautCtrl.position.x, this.astronautCtrl.position.z, dt);
+    // Update GPU water simulation centered on player (skipped in wireframe mode)
+    if (!this.wireframe) {
+      this.waterSim.update(this.renderer, this.astronautCtrl.position.x, this.astronautCtrl.position.z, dt);
+    }
 
     // Camera update (True First-Person eye position synced with real body crouch/brace/weld!)
     this.cameraCtrl.update(
@@ -1494,8 +1582,31 @@ class GameApp {
     // Ensure camera matrixWorld is strictly current BEFORE planar reflection & refraction!
     this.camera.updateMatrixWorld(true);
 
-    // --- PASS A: SYNCHRONOUS REAL-TIME PLANAR REFLECTION (exact matrix projection, zero waterline clipping!) ---
     this.frameIndex++;
+
+    // Pure wireframe view: skip planar reflection/refraction & post-processing so only wireframe lines render!
+    if (this.wireframe) {
+      if (inFP) {
+        for (const m of this.astronautRig.headMeshes) m.visible = false;
+      }
+      const waveDistW = this.wave.getWaveDistance(this.astronautCtrl.position.z);
+      const waveProxW = THREE.MathUtils.clamp(1 - waveDistW / 1600, 0, 1);
+      this.audio.update(waveProxW, this.phase === 'playing', this.astronautCtrl.isRepairing);
+
+      this.renderer.setRenderTarget(null);
+      this.renderer.clippingPlanes = [];
+      this.renderer.info.autoReset = false;
+      this.renderer.info.reset();
+      this.renderer.render(this.scene, this.camera);
+      this.lastDrawCalls = this.renderer.info.render.calls;
+      this.lastTriangles = this.renderer.info.render.triangles;
+      this.renderer.info.autoReset = true;
+
+      this.syncHud(sheltered, waveDistW, promptText, promptSub);
+      return;
+    }
+
+    // --- PASS A: SYNCHRONOUS REAL-TIME PLANAR REFLECTION (exact matrix projection, zero waterline clipping!) ---
     const oldTarget = this.renderer.getRenderTarget();
     const oldShadowAuto = this.renderer.shadowMap.autoUpdate;
     const prevParticlesVis = this.particles.group.visible;
@@ -1641,6 +1752,7 @@ class GameApp {
       compassYaw: this.cameraCtrl.yaw,
       markers: this.phase === 'playing' ? this.buildCompassMarkers() : [],
       quality: this.quality,
+      wireframe: this.wireframe,
       muted: this.audio.isMuted(),
       fps: this.currentFps,
       frameTimeMs: this.currentFrameMs,
@@ -1662,6 +1774,7 @@ class GameApp {
       togglePause: () => this.togglePause(),
       setMissionDuration: (seconds: number) => this.setMissionDuration(seconds),
       setWaveHeight: (heightMeters: number) => this.setWaveHeight(heightMeters),
+      setWireframe: (enabled: boolean) => this.setWireframe(enabled),
       setTimeRemaining: (seconds: number) => {
         this.timeRemaining = THREE.MathUtils.clamp(seconds, 0, this.missionDuration);
         this.wave.update(this.elapsedTime, this.timeRemaining, this.astronautCtrl.position, this.missionDuration);

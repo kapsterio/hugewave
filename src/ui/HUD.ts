@@ -20,6 +20,7 @@ export interface HUDCallbacks {
   onSetDuration: (seconds: number) => void;
   onSetWaveHeight: (meters: number) => void;
   onToggleQuality: (q: QualityTier) => void;
+  onToggleWireframe: () => void;
   onToggleMute: () => void;
 }
 
@@ -77,7 +78,9 @@ export class HUD {
   private waveHeightReadouts: HTMLElement[] = [];
   private waveHeightSliders: HTMLInputElement[] = [];
   private waveHeightPresetBtns: HTMLButtonElement[] = [];
+  private wireBtns: HTMLButtonElement[] = [];
   private lastQuality: QualityTier = 'ultra';
+  private lastWireframe = false;
   private lastDuration = -1;
   private lastWaveHeight = -1;
   private lastPhase = '';
@@ -140,6 +143,10 @@ export class HUD {
     this.root.querySelector('#mp-pause-title-btn')!.addEventListener('click', () => this.cb.onReturnTitle());
     this.muteBtnEl.addEventListener('click', () => this.cb.onToggleMute());
     this.pauseBtnEl.addEventListener('click', () => this.cb.onTogglePause());
+    this.wireBtns = Array.from(this.root.querySelectorAll<HTMLButtonElement>('.mp-wire-btn'));
+    for (const btn of this.wireBtns) {
+      btn.addEventListener('click', () => this.cb.onToggleWireframe());
+    }
 
     this.root.querySelectorAll<HTMLButtonElement>('.mp-q-btn').forEach((btn) => {
       btn.addEventListener('click', () => {
@@ -248,6 +255,7 @@ export class HUD {
               <button class="mp-q-btn" data-q="high">HIGH</button>
               <button class="mp-q-btn active" data-q="ultra">ULTRA</button>
             </div>
+            <button class="mp-q-btn mp-wire-btn mp-wire-title-btn" type="button">WIREFRAME: OFF</button>
           </div>
           ${durationMarkup}
           ${waveHeightMarkup}
@@ -294,6 +302,7 @@ export class HUD {
         <div class="mp-util-row">
           <button id="mp-pause-btn" class="mp-pill-btn">[P] PAUSE</button>
           <button id="mp-mute-btn" class="mp-pill-btn">AUDIO ON</button>
+          <button id="mp-wire-btn" class="mp-pill-btn mp-wire-btn" type="button">WIREFRAME: OFF</button>
           <div id="mp-sonar-pill" class="mp-tact-pill ready">[F] SONAR READY</div>
           <div id="mp-brace-pill" class="mp-tact-pill">[SPACE] MAG-LOCK</div>
           <div id="mp-carried-pill" class="mp-carried-pill" style="display:none;"></div>
@@ -372,6 +381,7 @@ export class HUD {
           <div class="mp-pause-actions">
             <button id="mp-resume-btn" class="mp-btn-primary">RESUME</button>
             <button id="mp-pause-restart-btn" class="mp-btn-secondary">RESTART</button>
+            <button class="mp-btn-secondary mp-wire-btn" type="button">WIREFRAME: OFF</button>
             <button id="mp-pause-title-btn" class="mp-btn-secondary">TITLE</button>
           </div>
         </div>
@@ -450,6 +460,16 @@ export class HUD {
         letter-spacing: 0.18em; padding: 10px 14px; cursor: pointer;
       }
       .mp-q-btn.active { background: rgba(242, 248, 252, 0.92); color: #0c161e; font-weight: 700; }
+      .mp-wire-title-btn {
+        border: 1px solid rgba(255,255,255,0.28);
+        background: rgba(14, 22, 30, 0.45); backdrop-filter: blur(8px);
+      }
+      .mp-wire-btn.active {
+        background: rgba(20, 74, 58, 0.88);
+        border-color: rgba(74, 235, 168, 0.86);
+        color: #8dffcf;
+        font-weight: 700;
+      }
       .mp-controls-strip {
         margin-top: 22px; display: flex; flex-wrap: wrap; gap: 12px 16px;
         font-family: 'SF Mono', 'Menlo', monospace; font-size: 9.5px;
@@ -853,9 +873,18 @@ export class HUD {
 
     if (s.quality !== this.lastQuality) {
       this.lastQuality = s.quality;
-      this.root.querySelectorAll<HTMLButtonElement>('.mp-q-btn').forEach((btn) => {
+      this.root.querySelectorAll<HTMLButtonElement>('.mp-q-btn:not(.mp-wire-btn)').forEach((btn) => {
         btn.classList.toggle('active', btn.dataset.q === s.quality);
       });
+    }
+
+    if (s.wireframe !== this.lastWireframe) {
+      this.lastWireframe = s.wireframe;
+      const wireLabel = s.wireframe ? 'WIREFRAME: ON' : 'WIREFRAME: OFF';
+      for (const btn of this.wireBtns) {
+        btn.textContent = wireLabel;
+        btn.classList.toggle('active', s.wireframe);
+      }
     }
 
     if (s.phase !== 'playing' && s.phase !== 'launching') return;

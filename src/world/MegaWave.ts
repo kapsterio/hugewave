@@ -756,9 +756,17 @@ const GARG_HORIZ_LEN = Math.hypot(GARGANTUA_DIR.x, GARGANTUA_DIR.z);
 const GARG_UX = GARGANTUA_DIR.x / GARG_HORIZ_LEN;
 const GARG_UZ = GARGANTUA_DIR.z / GARG_HORIZ_LEN;
 
+const WAVE_WIRE_FRAG = /* glsl */ `
+precision lowp float;
+void main() {
+  gl_FragColor = vec4(0.32, 0.90, 0.78, 1.0);
+}
+`;
+
 export class MegaWave {
   public readonly group = new THREE.Group();
   public readonly mainMesh: THREE.Mesh;
+  public readonly wireMaterial: THREE.ShaderMaterial;
   public readonly mistMesh: THREE.InstancedMesh;
   public readonly uniforms: Record<string, THREE.IUniform>;
   public waveZ = WAVE_START_Z;
@@ -798,6 +806,16 @@ export class MegaWave {
       uniforms: this.uniforms,
       side: THREE.DoubleSide,
       transparent: true,
+      depthWrite: true,
+      fog: false,
+    });
+    this.wireMaterial = new THREE.ShaderMaterial({
+      vertexShader: WAVE_VERT,
+      fragmentShader: WAVE_WIRE_FRAG,
+      uniforms: this.uniforms,
+      side: THREE.DoubleSide,
+      wireframe: true,
+      transparent: false,
       depthWrite: true,
       fog: false,
     });
@@ -960,6 +978,7 @@ export class MegaWave {
   public dispose(): void {
     this.mainMesh.geometry.dispose();
     (this.mainMesh.material as THREE.Material).dispose();
+    this.wireMaterial.dispose();
     this.mistMesh.geometry.dispose();
     (this.mistMesh.material as THREE.Material).dispose();
   }

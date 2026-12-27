@@ -190,6 +190,7 @@ export interface HudState {
   compassYaw: number;
   markers: CompassMarker[];
   quality: QualityTier;
+  wireframe: boolean;
   muted: boolean;
   fps: number;
   frameTimeMs: number;
@@ -209,6 +210,7 @@ export interface DebugBridgeAPI {
   togglePause: () => void;
   setMissionDuration: (seconds: number) => void;
   setWaveHeight: (heightMeters: number) => void;
+  setWireframe: (enabled: boolean) => void;
   setTimeRemaining: (seconds: number) => void;
   setCameraOverride: (pos: [number, number, number], lookAt: [number, number, number]) => void;
   clearCameraOverride: () => void;

@@ -607,10 +607,69 @@ void main() {
 }
 `;
 
+const WATER_WIRE_VERT = /* glsl */ `
+precision highp float;
+
+uniform float uTime;
+uniform float uDrawDown;
+uniform float uWaveZ;
+uniform float uSurgeZ;
+uniform float uSurgeStrength;
+uniform vec2 uSimCenter;
+uniform float uSimSpan;
+uniform float uSimPacked;
+uniform sampler2D uSimTex;
+
+varying float vWorldZ;
+
+float sampleSimH(vec2 uv) {
+  if (uv.x < 0.01 || uv.x > 0.99 || uv.y < 0.01 || uv.y > 0.99) return 0.0;
+  float h = texture2D(uSimTex, uv).r;
+  return uSimPacked > 0.5 ? (h - 0.5) * 2.0 : h;
+}
+
+void main() {
+  vec4 wp = modelMatrix * vec4(position, 1.0);
+  vec2 xz = wp.xz;
+  float p1 = dot(xz, vec2(0.11, 0.994)) * 0.65 - uTime * 1.25;
+  float p2 = dot(xz, vec2(-0.29, 0.957)) * 1.15 - uTime * 1.65;
+  float p3 = dot(xz, vec2(0.38, 0.925)) * 1.85 - uTime * 2.15;
+  float s1 = (exp(sin(p1) - 1.0) - 0.52) * 0.011;
+  float s2 = (exp(sin(p2) - 1.0) - 0.52) * 0.007;
+  float s3 = (exp(sin(p3) - 1.0) - 0.52) * 0.004;
+  float distToWave = max(0.0, wp.z - uWaveZ);
+  float drawdownDip = -uDrawDown * 0.05 * smoothstep(25.0, 220.0, distToWave);
+  vec2 simUv = (xz - uSimCenter) / uSimSpan + 0.5;
+  float simH = sampleSimH(simUv) * 0.115;
+  float surgeBore = 0.0;
+  if (uSurgeStrength > 0.005) {
+    float surgeDz = wp.z - uSurgeZ;
+    float chop = 0.72 + 0.28 * sin(wp.x * 0.24 + uTime * 2.8) * cos(wp.x * 0.11 - uTime * 1.4);
+    float width = surgeDz > 0.0 ? 2.4 : 6.8;
+    surgeBore = uSurgeStrength * 0.92 * exp(-pow(surgeDz / width, 2.0)) * chop;
+  }
+  float behindToe = smoothstep(0.0, 0.35, uWaveZ - wp.z);
+  wp.y += s1 + s2 + s3 + drawdownDip + simH + surgeBore - behindToe * 0.025;
+  vWorldZ = wp.z;
+  gl_Position = projectionMatrix * viewMatrix * wp;
+}
+`;
+
+const WATER_WIRE_FRAG = /* glsl */ `
+precision highp float;
+uniform float uWaveZ;
+varying float vWorldZ;
+void main() {
+  if (vWorldZ < uWaveZ - 0.35) discard;
+  gl_FragColor = vec4(0.36, 0.68, 0.98, 1.0);
+}
+`;
+
 export class ShallowOcean {
   public readonly group = new THREE.Group();
   public readonly seabed: THREE.Mesh;
   public readonly waterMesh: THREE.Mesh;
+  public readonly wireMaterial: THREE.ShaderMaterial;
   public readonly uniforms: Record<string, THREE.IUniform>;
 
   constructor(textures: TextureLibrary, waterSim: WaterSimulation) {
@@ -670,6 +729,17 @@ export class ShallowOcean {
       fragmentShader: WATER_FRAG,
       uniforms: this.uniforms,
       lights: true,
+      transparent: false,
+      depthWrite: true,
+      fog: false,
+    });
+
+    this.wireMaterial = new THREE.ShaderMaterial({
+      vertexShader: WATER_WIRE_VERT,
+      fragmentShader: WATER_WIRE_FRAG,
+      uniforms: this.uniforms,
+      lights: false,
+      wireframe: true,
       transparent: false,
       depthWrite: true,
       fog: false,
@@ -779,5 +849,6 @@ export class ShallowOcean {
     (this.seabed.material as THREE.Material).dispose();
     this.waterMesh.geometry.dispose();
     (this.waterMesh.material as THREE.Material).dispose();
+    this.wireMaterial.dispose();
   }
 }
