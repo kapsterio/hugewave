@@ -33,8 +33,7 @@ import { createTextureLibrary } from './utils/textures';
 import { WorldWetnessUniforms } from './utils/wetness';
 import { SkyGargantua, SKY_HORIZON_COLOR, GARGANTUA_DIR } from './world/SkyGargantua';
 import { WaterSimulation } from './world/WaterSimulation';
-import { ShallowOcean } from './world/ShallowOcean';
-import { MegaWave } from './world/MegaWave';
+import { UnifiedOceanWave } from './world/UnifiedOceanWave';
 import { DebrisField } from './world/DebrisField';
 import { RangerModel } from './models/RangerModel';
 import { loadAstronautAssets, AstronautRig } from './models/AstronautModel';
@@ -242,8 +241,7 @@ class GameApp {
   };
   private readonly sky: SkyGargantua;
   private readonly waterSim: WaterSimulation;
-  private readonly ocean: ShallowOcean;
-  private readonly wave: MegaWave;
+  private readonly oceanWave: UnifiedOceanWave;
   private debris!: DebrisField;
   private ranger!: RangerModel;
   private astronautRig!: AstronautRig;
@@ -396,20 +394,16 @@ class GameApp {
     this.fillLight.position.set(-45, 28, 68);
     this.scene.add(this.fillLight);
 
-    // Real-time 512x512 GPU ripple solver + Planar Refl/Refr Shallow Ocean + Analytic Mega-Wave + Debris
+    // Real-time 512x512 GPU ripple solver + Single Unified Ocean & Mega-Wave Mesh/Shader + Debris
     this.waterSim = new WaterSimulation(this.renderer);
-    this.ocean = new ShallowOcean(this.textures, this.waterSim);
-    this.ocean.bindRenderTargets(
+    this.oceanWave = new UnifiedOceanWave(this.textures, this.waterSim);
+    this.oceanWave.bindRenderTargets(
       this.reflectionTarget.texture,
       this.refractionTarget.texture,
       this.refractionTarget.depthTexture!,
       this.camera
     );
-    this.scene.add(this.ocean.group);
-
-    this.wave = new MegaWave();
-    this.wave.bindReflection(this.reflectionTarget.texture, this.ocean.uniforms.uReflMatrix.value);
-    this.scene.add(this.wave.group);
+    this.scene.add(this.oceanWave.group);
 
     // Photorealistic ballistic water droplets & fine spray mist (zero flat cardboard sheets!)
     this.waterSplashes = new WaterSplashSystem(SKY_HORIZON_COLOR, GARGANTUA_DIR);
@@ -460,7 +454,8 @@ class GameApp {
         }
       };
       hideIfVisible(this.sky.mesh);
-      hideIfVisible(this.wave.group);
+      hideIfVisible(this.oceanWave.mesh);
+      hideIfVisible(this.oceanWave.mistMesh);
       hideIfVisible(this.waterSplashes.group);
       hideIfVisible(this.particles.group);
       if (this.ranger) {
@@ -642,7 +637,7 @@ class GameApp {
     }
 
     this.installDebugBridge();
-    this.wave.update(0, this.timeRemaining, undefined, this.missionDuration);
+    this.oceanWave.update(0, this.timeRemaining, new THREE.Vector3(0, 1.6, 0), this.missionDuration, this.waterSim, 0, this.ranger.exhaustWorldPos);
     this.ranger.update(0, 0, 0);
     this.ready = true;
     this.loop(performance.now());
@@ -689,7 +684,7 @@ class GameApp {
       };
 
       hideIfVisible(this.sky.mesh);
-      hideIfVisible(this.wave.mistMesh);
+      hideIfVisible(this.oceanWave.mistMesh);
       hideIfVisible(this.waterSplashes.group);
       hideIfVisible(this.particles.group);
       if (this.ranger) {
@@ -712,10 +707,8 @@ class GameApp {
         }
         if (!(obj instanceof THREE.Mesh)) return;
         this.savedMeshMaterials.set(obj, obj.material);
-        if (obj === this.wave.mainMesh) {
-          obj.material = this.wave.wireMaterial;
-        } else if (obj === this.ocean.waterMesh) {
-          obj.material = this.ocean.wireMaterial;
+        if (obj === this.oceanWave.mesh) {
+          obj.material = this.oceanWave.wireMaterial;
         } else {
           obj.material = this.meshWireMaterial;
         }
@@ -768,13 +761,13 @@ class GameApp {
       this.timeRemaining = clamped;
       this.lastWarnedMinute = Math.ceil(clamped / 60);
       if (this.ready) {
-        this.wave.update(this.elapsedTime, clamped * (235 / 300), this.astronautCtrl?.position, clamped);
+        this.oceanWave.update(this.elapsedTime, clamped * (235 / 300), this.astronautCtrl?.position ?? new THREE.Vector3(0, 1.6, 0), clamped, this.waterSim, 0, this.ranger.exhaustWorldPos);
       }
     } else if (this.phase === 'playing') {
       this.timeRemaining = THREE.MathUtils.clamp(clamped - this.missionElapsed, 10, clamped);
       this.lastWarnedMinute = Math.ceil(this.timeRemaining / 60);
       if (this.ready) {
-        this.wave.update(this.elapsedTime, this.timeRemaining, this.astronautCtrl?.position, clamped);
+        this.oceanWave.update(this.elapsedTime, this.timeRemaining, this.astronautCtrl?.position ?? new THREE.Vector3(0, 1.6, 0), clamped, this.waterSim, 0, this.ranger.exhaustWorldPos);
       }
     }
   }
@@ -782,30 +775,30 @@ class GameApp {
   public setWaveHeight(heightMeters: number): void {
     const clamped = THREE.MathUtils.clamp(Math.round(heightMeters), MIN_WAVE_HEIGHT, MAX_WAVE_HEIGHT);
     this.baseWaveHeight = clamped;
-    this.wave.setBaseHeight(clamped);
+    this.oceanWave.setBaseHeight(clamped);
     if (this.ready) {
       const waveTimeRef = this.phase === 'title' ? this.missionDuration * (235 / 300) : this.timeRemaining;
-      this.wave.update(this.elapsedTime, waveTimeRef, this.astronautCtrl?.position, this.missionDuration);
+      this.oceanWave.update(this.elapsedTime, waveTimeRef, this.astronautCtrl?.position ?? new THREE.Vector3(0, 1.6, 0), this.missionDuration, this.waterSim, 0, this.ranger.exhaustWorldPos);
     }
   }
 
   public setWaveDeform(amount: number): void {
     const clamped = THREE.MathUtils.clamp(Math.round(amount * 20) / 20, MIN_WAVE_DEFORM, MAX_WAVE_DEFORM);
     this.waveDeform = clamped;
-    this.wave.setDeformAmount(clamped);
+    this.oceanWave.setDeformAmount(clamped);
     if (this.ready) {
       const waveTimeRef = this.phase === 'title' ? this.missionDuration * (235 / 300) : this.timeRemaining;
-      this.wave.update(this.elapsedTime, waveTimeRef, this.astronautCtrl?.position, this.missionDuration);
+      this.oceanWave.update(this.elapsedTime, waveTimeRef, this.astronautCtrl?.position ?? new THREE.Vector3(0, 1.6, 0), this.missionDuration, this.waterSim, 0, this.ranger.exhaustWorldPos);
     }
   }
 
   public setWaveIrregularity(amount: number): void {
     const clamped = THREE.MathUtils.clamp(Math.round(amount * 20) / 20, MIN_WAVE_IRREGULARITY, MAX_WAVE_IRREGULARITY);
     this.waveIrregularity = clamped;
-    this.wave.setIrregularity(clamped);
+    this.oceanWave.setIrregularity(clamped);
     if (this.ready) {
       const waveTimeRef = this.phase === 'title' ? this.missionDuration * (235 / 300) : this.timeRemaining;
-      this.wave.update(this.elapsedTime, waveTimeRef, this.astronautCtrl?.position, this.missionDuration);
+      this.oceanWave.update(this.elapsedTime, waveTimeRef, this.astronautCtrl?.position ?? new THREE.Vector3(0, 1.6, 0), this.missionDuration, this.waterSim, 0, this.ranger.exhaustWorldPos);
     }
   }
 
@@ -1355,7 +1348,7 @@ class GameApp {
     }
 
     // Mega-wave direction (bright legible coral red)
-    addMarker('wave', 'WALL', px, this.wave.waveZ, '#ff988a', 'wave', 1.0);
+    addMarker('wave', 'WALL', px, this.oceanWave.waveZ, '#ff988a', 'wave', 1.0);
 
     return markers;
   }
@@ -1383,7 +1376,7 @@ class GameApp {
       } else {
         this.composer.render();
       }
-      this.syncHud(false, this.wave.getWaveDistance(this.astronautCtrl.position.z), null, null);
+      this.syncHud(false, this.oceanWave.getWaveDistance(this.astronautCtrl.position.z), null, null);
       return;
     }
 
@@ -1447,10 +1440,28 @@ class GameApp {
 
     // Update world wave state before motion so waveShadow & geometric Gargantua eclipse drive lighting/tension
     const waveTimeRef = this.phase === 'title' ? this.missionDuration * (235 / 300) : this.timeRemaining;
-    this.wave.update(this.elapsedTime, waveTimeRef, this.astronautCtrl.position, this.missionDuration);
-    const waveShadow = this.wave.shadowFactor;
-    const eclipse = this.wave.eclipseFactor;
-    const drawDown = this.wave.getDrawDownFactor();
+    this.oceanWave.update(
+      this.elapsedTime,
+      waveTimeRef,
+      this.astronautCtrl.position,
+      this.missionDuration,
+      this.waterSim,
+      launchGlow,
+      this.ranger.exhaustWorldPos,
+      {
+        originX: this.director.sonarOriginX,
+        originZ: this.director.sonarOriginZ,
+        radius: this.director.sonarRadius,
+        alpha: this.director.sonarAlpha,
+      },
+      {
+        z: this.director.surgeZ,
+        strength: this.director.surgeStrength,
+      }
+    );
+    const waveShadow = this.oceanWave.shadowFactor;
+    const eclipse = this.oceanWave.eclipseFactor;
+    const drawDown = this.oceanWave.getDrawDownFactor();
 
     // Update Astronaut Kimodo SOMA-77 physics, contralateral gait, & continuous dual-ankle wakes!
     this.astronautCtrl.update(
@@ -1571,7 +1582,7 @@ class GameApp {
       this.astronautCtrl.position,
       this.astronautCtrl.yaw,
       this.ranger.root.position,
-      this.wave.waveZ,
+      this.oceanWave.waveZ,
       waveShadow,
       launchProgress,
       this.astronautCtrl.moveSpeed,
@@ -1588,26 +1599,6 @@ class GameApp {
     }
 
     this.sky.update(this.elapsedTime, waveShadow, this.camera.position);
-    this.ocean.update(
-      this.elapsedTime,
-      this.wave.waveZ,
-      drawDown,
-      waveShadow,
-      eclipse,
-      this.waterSim,
-      launchGlow,
-      this.ranger.exhaustWorldPos,
-      {
-        originX: this.director.sonarOriginX,
-        originZ: this.director.sonarOriginZ,
-        radius: this.director.sonarRadius,
-        alpha: this.director.sonarAlpha,
-      },
-      {
-        z: this.director.surgeZ,
-        strength: this.director.surgeStrength,
-      }
-    );
 
     // Ensure camera matrixWorld is strictly current BEFORE planar reflection & refraction!
     this.camera.updateMatrixWorld(true);
@@ -1619,7 +1610,7 @@ class GameApp {
       if (inFP) {
         for (const m of this.astronautRig.headMeshes) m.visible = false;
       }
-      const waveDistW = this.wave.getWaveDistance(this.astronautCtrl.position.z);
+      const waveDistW = this.oceanWave.getWaveDistance(this.astronautCtrl.position.z);
       const waveProxW = THREE.MathUtils.clamp(1 - waveDistW / 1600, 0, 1);
       this.audio.update(waveProxW, this.phase === 'playing', this.astronautCtrl.isRepairing);
 
@@ -1642,8 +1633,8 @@ class GameApp {
     const prevParticlesVis = this.particles.group.visible;
     const prevSplashesVis = this.waterSplashes.group.visible;
 
-    this.ocean.waterMesh.visible = false;
-    this.ocean.seabed.visible = false;
+    // Keep unified mesh visible in Pass A; shader discards flat ocean (vWaveS < 0.004) so water reflects ONLY the wave wall!
+    this.oceanWave.seabed.visible = false;
     this.particles.group.visible = false;
     this.waterSplashes.group.visible = false;
     this.renderer.shadowMap.autoUpdate = false;
@@ -1670,20 +1661,21 @@ class GameApp {
       this.reflectionCamera.projectionMatrix,
       this.reflectionCamera.matrixWorldInverse
     );
-    this.ocean.uniforms.uReflMatrix.value.multiplyMatrices(this.reflBiasMatrix, this.reflMatrixTmp);
+    this.oceanWave.uniforms.uReflMatrix.value.multiplyMatrices(this.reflBiasMatrix, this.reflMatrixTmp);
 
-    // Keep sky dome centered on mirrored camera & strictly clip y < 0 (including custom MegaWave shader!)
+    // Keep sky dome centered on mirrored camera & strictly clip y < 0
     this.sky.mesh.position.copy(this.reflectionCamera.position);
-    this.wave.uniforms.uClipWater.value = 1.0;
+    this.oceanWave.uniforms.uClipWater.value = 1.0;
     this.renderer.clippingPlanes = [this.waterClipPlane];
     this.renderer.setRenderTarget(this.reflectionTarget);
     this.renderer.clear();
     this.renderer.render(this.scene, this.reflectionCamera);
-    this.wave.uniforms.uClipWater.value = 0.0;
+    this.oceanWave.uniforms.uClipWater.value = 0.0;
 
     // --- PASS B: UNDERWATER-CLIPPED DEPTH REFRACTION (strictly clips y > 0.06 -> ZERO above-water bleed!) ---
     this.sky.mesh.position.copy(this.camera.position);
-    this.ocean.seabed.visible = true;
+    this.oceanWave.mesh.visible = false;
+    this.oceanWave.seabed.visible = true;
     if (inFP) {
       for (const m of this.astronautRig.headMeshes) m.visible = false;
     }
@@ -1695,7 +1687,7 @@ class GameApp {
 
     // Restore main render state — True First-Person hides ONLY helmet/neck/PLSS, keeping the EXACT SAME real arms & hands!
     this.renderer.setRenderTarget(oldTarget);
-    this.ocean.waterMesh.visible = true;
+    this.oceanWave.mesh.visible = true;
     this.particles.group.visible = prevParticlesVis;
     this.waterSplashes.group.visible = prevSplashesVis;
     this.renderer.shadowMap.autoUpdate = oldShadowAuto;
@@ -1713,7 +1705,7 @@ class GameApp {
     this.gradePass.uniforms.uExertion.value = 1.0 - this.astronautCtrl.stamina;
 
     // Audio mix
-    const waveDist = this.wave.getWaveDistance(this.astronautCtrl.position.z);
+    const waveDist = this.oceanWave.getWaveDistance(this.astronautCtrl.position.z);
     const waveProx = THREE.MathUtils.clamp(1 - waveDist / 1600, 0, 1);
     this.audio.update(waveProx, this.phase === 'playing', this.astronautCtrl.isRepairing);
 
@@ -1746,7 +1738,7 @@ class GameApp {
       timeRemaining: this.timeRemaining,
       earthYearsLost,
       waveDistance: waveDist,
-      waveHeight: this.wave.currentHeight,
+      waveHeight: this.oceanWave.currentHeight,
       baseWaveHeight: this.baseWaveHeight,
       waveDeform: this.waveDeform,
       waveIrregularity: this.waveIrregularity,
@@ -1811,7 +1803,7 @@ class GameApp {
       setWireframe: (enabled: boolean) => this.setWireframe(enabled),
       setTimeRemaining: (seconds: number) => {
         this.timeRemaining = THREE.MathUtils.clamp(seconds, 0, this.missionDuration);
-        this.wave.update(this.elapsedTime, this.timeRemaining, this.astronautCtrl.position, this.missionDuration);
+        this.oceanWave.update(this.elapsedTime, this.timeRemaining, this.astronautCtrl.position, this.missionDuration, this.waterSim, 0, this.ranger.exhaustWorldPos);
       },
       setCameraOverride: (pos, lookAt) => this.cameraCtrl.setOverride(pos, lookAt),
       clearCameraOverride: () => this.cameraCtrl.clearOverride(),
@@ -1876,7 +1868,7 @@ class GameApp {
       triggerWipeout: () => {
         this.timeRemaining = 0;
         this.phase = 'wiped_out';
-        this.wave.update(this.elapsedTime, 0, this.astronautCtrl.position, this.missionDuration);
+        this.oceanWave.update(this.elapsedTime, 0, this.astronautCtrl.position, this.missionDuration, this.waterSim, 0, this.ranger.exhaustWorldPos);
       },
       setLaunchTime: (seconds: number) => {
         this.phase = 'launching';
@@ -1930,8 +1922,8 @@ class GameApp {
         carriedPartId: this.carriedPartId,
         timeRemaining: Number(this.timeRemaining.toFixed(2)),
         earthYearsLost: Number(((this.missionElapsed / 3600) * 7.0).toFixed(3)),
-        waveDistance: Number(this.wave.getWaveDistance(this.astronautCtrl.position.z).toFixed(1)),
-        eclipseFactor: Number(this.wave.eclipseFactor.toFixed(3)),
+        waveDistance: Number(this.oceanWave.getWaveDistance(this.astronautCtrl.position.z).toFixed(1)),
+        eclipseFactor: Number(this.oceanWave.eclipseFactor.toFixed(3)),
         playerX: Number(this.astronautCtrl.position.x.toFixed(2)),
         playerZ: Number(this.astronautCtrl.position.z.toFixed(2)),
         playerY: Number(this.astronautCtrl.position.y.toFixed(2)),
