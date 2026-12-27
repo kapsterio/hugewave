@@ -26,6 +26,27 @@ float wGnoise(vec2 p) {
     u.y
   ) * 0.5 + 0.5;
 }
+vec3 wGnoiseGrad(vec2 p) {
+  vec2 i = floor(p);
+  vec2 f = fract(p);
+  vec2 u = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);
+  vec2 du = 30.0 * f * f * (f * (f - 2.0) + 1.0);
+
+  vec2 ga = wHash22(i + vec2(0.0, 0.0));
+  vec2 gb = wHash22(i + vec2(1.0, 0.0));
+  vec2 gc = wHash22(i + vec2(0.0, 1.0));
+  vec2 gd = wHash22(i + vec2(1.0, 1.0));
+
+  float va = dot(ga, f - vec2(0.0, 0.0));
+  float vb = dot(gb, f - vec2(1.0, 0.0));
+  float vc = dot(gc, f - vec2(0.0, 1.0));
+  float vd = dot(gd, f - vec2(1.0, 1.0));
+
+  float val = va + u.x * (vb - va) + u.y * (vc - va) + u.x * u.y * (va - vb - vc + vd);
+  vec2 grad = ga + u.x * (gb - ga) + u.y * (gc - ga) + u.x * u.y * (ga - gb - gc + gd)
+            + du * (u.yx * (va - vb - vc + vd) + vec2(vb, vc) - va);
+  return vec3(val, grad);
+}
 float wFbm3(vec2 p) {
   float v = 0.0;
   float a = 0.52;
@@ -87,10 +108,12 @@ uniform float uHeight;
 uniform float uCurl;
 uniform float uWaveZ;
 uniform float uClipWater;
+uniform mat4 uReflMatrix;
 
 varying vec2 vGrid;
 varying vec3 vWorldPos;
 varying vec3 vNormal;
+varying vec4 vReflProj;
 varying float vFaceFrac;
 varying float vArcAngle;
 varying float vRidgePeak;
@@ -168,6 +191,7 @@ void main() {
   vFaceFrac = clamp(aGrid.y / 0.90, 0.0, 1.0);
   vArcAngle = pos.x / 2800.0;
   vRidgePeak = smoothstep(0.96, 1.10, ridgeHeightMod(vArcAngle * 2.0, uTime));
+  vReflProj = uReflMatrix * vec4(pos.x, 0.0, pos.z, 1.0);
 
   gl_Position = projectionMatrix * viewMatrix * vec4(pos, 1.0);
 }
@@ -184,12 +208,15 @@ uniform float uEclipseRim;
 uniform float uProgress;
 uniform float uFogDensity;
 uniform float uClipWater;
+uniform float uHasReflTex;
+uniform sampler2D uReflectionTex;
 uniform vec3 uHorizonColor;
 uniform vec3 uGargantuaDir;
 
 varying vec2 vGrid;
 varying vec3 vWorldPos;
 varying vec3 vNormal;
+varying vec4 vReflProj;
 varying float vFaceFrac;
 varying float vArcAngle;
 varying float vRidgePeak;
@@ -251,6 +278,24 @@ void addApronWaveOctave(
   p -= dir * (dShape * warpAmt * nyq);
 }
 
+// Analytic overcast Miller's Planet sky reflection matching ShallowOcean.ts identically
+vec3 evalWaveSkyRefl(vec3 R, vec3 horizonCol, vec3 gargDir, float waveShadow, float eclipse) {
+  float elev = clamp(R.y, 0.0, 1.0);
+  vec3 zenithCol = vec3(0.055, 0.078, 0.098);
+  vec3 horizLin = mix(horizonCol, horizonCol * vec3(0.68, 0.74, 0.81), waveShadow * 0.52);
+  vec3 sky = mix(horizLin * 0.98, zenithCol, pow(max(1e-5, elev), 0.48));
+
+  vec3 gDir = normalize(gargDir);
+  float cosG = clamp(dot(R, gDir), 1e-5, 1.0);
+  vec3 rHoriz = normalize(vec3(R.x, 0.0, R.z) + vec3(0.0, 0.0, 1e-5));
+  vec3 gHoriz = normalize(vec3(gDir.x, 0.0, gDir.z));
+  float cosAz = clamp(dot(rHoriz, gHoriz), 1e-5, 1.0);
+  float wideGlow = pow(cosG, 4.5) * 0.52 + pow(cosG, 18.0) * 0.62 + pow(cosAz, 10.0) * exp(-abs(R.y - 0.14) * 4.5) * 0.42;
+  float gargVisible = clamp(1.0 - eclipse, 0.0, 1.0);
+  sky += vec3(1.00, 0.94, 0.82) * wideGlow * (1.0 - waveShadow * 0.56) * gargVisible * smoothstep(-0.04, 0.12, R.y);
+  return sky;
+}
+
 void main() {
   // Smooth organic feathered leading edge STRICTLY below eye height (y < camera.y),
   // so ONLY ShallowOcean is ever behind the feathered skirt — NEVER SkyGargantua!
@@ -284,8 +329,9 @@ void main() {
   float wallBlend = smoothstep(0.10, 0.46, vFaceFrac);
   float apronMask = 1.0 - smoothstep(0.06, 0.48, vFaceFrac);
 
-  // --- IDENTICAL SHALLOW-OCEAN TROCHOIDAL RIPPLES FLOWING CONTINUOUSLY UP THE CONCAVE APRON! ---
+  // --- IDENTICAL SHALLOW-OCEAN TROCHOIDAL RIPPLES & BREAKUP FLOWING CONTINUOUSLY UP THE CONCAVE APRON! ---
   vec2 apronGrad = vec2(0.0);
+  vec2 apronMicroGrad = vec2(0.0);
   float apronH = 0.0;
   float apronVar = 0.0;
   if (apronMask > 0.005) {
@@ -294,14 +340,15 @@ void main() {
     float drawDrift = uTime * (0.16 + uProgress * 0.60);
     vec2 flow = vec2(uTime * 0.04, -drawDrift);
     float gustRaw = (wGnoise(vWorldPos.xz * 0.055 + vec2(uTime * 0.03, -uTime * 0.06)) - 0.5) * 2.0;
-    float gustMod = clamp(0.86 + gustRaw * 0.26, 0.58, 1.28);
+    float gustFine = (wGnoise(vWorldPos.xz * 0.19 - vec2(uTime * 0.06, uTime * 0.09)) - 0.5) * 2.0;
+    float gustMod = clamp(0.86 + gustRaw * 0.26 + gustFine * 0.15, 0.56, 1.32);
     vec2 macroWarp = vec2(
       (wGnoise(vWorldPos.xz * 0.22 + vec2(1.7, -uTime * 0.08)) - 0.5) * 2.0,
       (wGnoise(vWorldPos.xz * 0.22 + vec2(-4.3, uTime * 0.07)) - 0.5) * 2.0
     );
     vec2 p = vWorldPos.xz + flow + macroWarp * 0.96;
 
-    // Exact same dominant wavelets as ShallowOcean.ts -> ripples literally continue uninterrupted up the wave!
+    // All 9 wavelets matching ShallowOcean.ts -> ripples continue uninterrupted up the wave!
     addApronWaveOctave(p, normalize(vec2( 0.22,  0.975)),  1.02, 0.040, 1.38, 0.4, 0.20, dPdx, dPdy, gustMod, apronGrad, apronH, apronVar);
     addApronWaveOctave(p, normalize(vec2(-0.42,  0.908)),  1.72, 0.035, 1.85, 2.1, 0.18, dPdx, dPdy, gustMod, apronGrad, apronH, apronVar);
     addApronWaveOctave(p, normalize(vec2( 0.54,  0.842)),  2.78, 0.031, 2.40, 4.7, 0.15, dPdx, dPdy, gustMod, apronGrad, apronH, apronVar);
@@ -309,9 +356,35 @@ void main() {
     addApronWaveOctave(p, normalize(vec2( 0.68,  0.733)),  6.25, 0.020, 3.65, 5.2, 0.10, dPdx, dPdy, gustMod, apronGrad, apronH, apronVar);
     addApronWaveOctave(p, normalize(vec2(-0.62,  0.785)),  9.15, 0.0155, 4.38, 3.6, 0.08, dPdx, dPdy, gustMod, apronGrad, apronH, apronVar);
     addApronWaveOctave(p, normalize(vec2( 0.34,  0.940)), 13.40, 0.0112, 5.18, 0.9, 0.05, dPdx, dPdy, gustMod, apronGrad, apronH, apronVar);
+    addApronWaveOctave(p, normalize(vec2(-0.74,  0.673)), 19.20, 0.0078, 6.10, 2.8, 0.03, dPdx, dPdy, gustMod, apronGrad, apronH, apronVar);
+    addApronWaveOctave(p, normalize(vec2( 0.45,  0.893)), 27.50, 0.0055, 7.20, 4.1, 0.02, dPdx, dPdy, gustMod, apronGrad, apronH, apronVar);
+
+    // Anisotropic choppy wavelet breakup matching ShallowOcean.ts
+    float fpAniso1 = max(length(dPdx * vec2(1.25, 2.65)), length(dPdy * vec2(1.25, 2.65)) * 0.72);
+    float nyqCap1 = exp(-pow(max(1e-5, fpAniso1 * 0.25), 1.45));
+    if (nyqCap1 > 0.015) {
+      vec2 s1 = vec2(1.25, 2.65);
+      vec3 n1 = wGnoiseGrad(vWorldPos.xz * s1 + vec2(uTime * 0.28, -uTime * 0.88) + apronGrad * 0.30);
+      float ridgeSign = n1.x >= 0.0 ? 1.0 : -1.0;
+      apronGrad += n1.yz * s1 * (0.125 * gustMod * nyqCap1) - ridgeSign * n1.yz * s1 * (0.048 * gustMod * nyqCap1);
+      apronH += n1.x * 0.036 * nyqCap1;
+    }
+    apronVar += (1.0 - nyqCap1) * 0.046;
+
+    float fpAniso2 = max(length(dPdx * vec2(3.1, 6.2)), length(dPdy * vec2(3.1, 6.2)) * 0.72);
+    float nyqCap2 = exp(-pow(max(1e-5, fpAniso2 * 0.27), 1.45));
+    if (nyqCap2 > 0.015) {
+      vec2 s2 = vec2(3.1, 6.2);
+      vec3 n2 = wGnoiseGrad(vWorldPos.xz * s2 + vec2(-uTime * 0.52, -uTime * 1.45));
+      vec2 g2 = n2.yz * s2 * (0.046 * gustMod * nyqCap2);
+      apronGrad += g2 * 0.82;
+      apronMicroGrad += g2 * 1.35;
+      apronH += n2.x * 0.015 * nyqCap2;
+    }
+    apronVar += (1.0 - nyqCap2) * 0.040;
 
     float gl = length(apronGrad);
-    if (gl > 0.88) apronGrad *= (0.88 / gl);
+    if (gl > 0.92) apronGrad *= (0.92 / gl);
   }
   float subRough = clamp(sqrt(apronVar) * 0.36, 0.0, 0.32);
 
@@ -401,15 +474,40 @@ void main() {
     R.y = abs(R.y) * 0.35 + 0.018;
     R = normalize(R);
   }
-  // Compute exact dark self-reflection of the looming wave wall (matching ShallowOcean's planarRefl of MegaWave!)
-  vec3 darkWallRefl = mix(vec3(0.015, 0.034, 0.042), vec3(0.030, 0.056, 0.064), smoothstep(0.05, 0.60, R.y));
-  // Subtle cool zenith overcast contribution only on steep upward-angled wavelets (NEVER bright horizon haze!)
-  vec3 zenithMuted = mix(vec3(0.055, 0.078, 0.098), vec3(0.035, 0.052, 0.068), uWaveShadow * 0.55);
-  vec3 apronRefl = mix(darkWallRefl, zenithMuted, smoothstep(0.32, 0.85, R.y) * 0.55);
+  // Sample the exact same real-time planar reflection & analytic sky reflection as ShallowOcean.ts!
+  // Guard against sampling uReflectionTex during the reflection pass (uClipWater > 0.5) to avoid feedback loops.
+  vec3 skyReflApron = evalWaveSkyRefl(R, uHorizonColor, uGargantuaDir, uWaveShadow, uEclipse);
+  vec3 apronRefl = skyReflApron;
+  if (uClipWater < 0.5 && uHasReflTex > 0.5 && apronMask > 0.005) {
+    vec2 baseReflUv = vReflProj.xy / max(vReflProj.w, 0.0001);
+    float distChop = mix(1.0, 0.90, smoothstep(25.0, 260.0, dist));
+    vec2 reflOffset = vec2(N.x * 0.042, N.z * 0.115) * distChop;
+    vec2 reflCenter = clamp(baseReflUv + reflOffset, 0.003, 0.997);
+    float blurY = (0.004 + subRough * 0.032 + smoothstep(28.0, 220.0, dist) * 0.016);
+    vec3 rC = texture2D(uReflectionTex, reflCenter).rgb;
+    vec3 rU = texture2D(uReflectionTex, clamp(reflCenter + vec2(0.0, blurY), 0.003, 0.997)).rgb;
+    vec3 rD = texture2D(uReflectionTex, clamp(reflCenter - vec2(0.0, blurY), 0.003, 0.997)).rgb;
+    vec3 planarRefl = rC * 0.44 + (rU + rD) * 0.28;
+
+    // Exact same foot blend weights as ShallowOcean.ts at distToWave = 0 (waveFootProx = 1.0)
+    float planarLum = dot(planarRefl, vec3(0.2126, 0.7152, 0.0722));
+    float skyLum = dot(skyReflApron, vec3(0.2126, 0.7152, 0.0722));
+    vec3 gDirN = normalize(uGargantuaDir);
+    float inBhVoidCone = pow(clamp(dot(R, gDirN), 1e-5, 1.0), 18.0) * gargVis;
+    float waveReflDark = smoothstep(skyLum * 0.85, skyLum * 0.35, planarLum) * (1.0 - inBhVoidCone * 0.65);
+    float skyFacetBlend = clamp(0.38 + smoothstep(0.06, 0.36, R.y) * 0.28 + smoothstep(42.0, 220.0, dist) * 0.24 + inBhVoidCone * 0.42, 0.0, 0.84);
+    skyFacetBlend *= 0.06 * (1.0 - waveReflDark * 0.75);
+    apronRefl = mix(planarRefl, skyReflApron, skyFacetBlend);
+    apronRefl *= mix(1.0, 0.90, 0.45 + 0.55 * uWaveShadow);
+  } else {
+    vec3 darkWallRefl = mix(vec3(0.015, 0.034, 0.042), vec3(0.030, 0.056, 0.064), smoothstep(0.05, 0.60, R.y));
+    vec3 zenithMuted = mix(vec3(0.055, 0.078, 0.098), vec3(0.035, 0.052, 0.068), uWaveShadow * 0.55);
+    apronRefl = mix(darkWallRefl, zenithMuted, smoothstep(0.32, 0.85, R.y) * 0.55);
+  }
   // Identical wavelet-crest exposure modulation to ShallowOcean.ts!
   apronRefl *= mix(0.68, 1.16, smoothstep(-0.08, 0.08, apronH));
 
-  float oceanFresnel = clamp(0.022 + 0.96 * pow(max(1e-5, 1.0 - NdotV), 4.4), 0.022, 0.94);
+  float oceanFresnel = clamp(0.022 + 0.96 * pow(max(1e-5, 1.0 - NdotV), 4.4), 0.022, 0.975);
   oceanFresnel *= mix(1.0, 0.88, subRough * 2.0);
 
   float wallFresnel = pow(max(1e-5, 1.0 - NdotV), 3.0) * (0.18 + 0.20 * vFaceFrac);
@@ -424,19 +522,26 @@ void main() {
   col = mix(col, reflCol, reflAmt);
 
   // --- IDENTICAL GGX RIPPLE SPECULAR FLOWING FROM OCEAN RIGHT UP THE CONCAVE APRON! ---
+  vec3 Nmicro = normalize(N - T * (apronMicroGrad.x * 0.85 * apronMask) + B * (apronMicroGrad.y * 0.85 * apronMask));
   float grazingDamp = smoothstep(0.004, 0.048, NdotV);
+  float eclipseClear = pow(gargVis, 1.35);
   float rBroad = clamp(0.24 + subRough * 0.62, 0.18, 0.50);
   float rMid   = clamp(0.078 + subRough * 0.38, 0.062, 0.28);
+  float rSharp = clamp(0.022 + subRough * 0.20, 0.018, 0.14);
   vec3 Lcorridor = normalize(vec3(uGargantuaDir.x, max(uGargantuaDir.y * 0.92, 0.15), uGargantuaDir.z));
   // Matches ShallowOcean's sunVis right at distToWave = 0, then fades naturally as wall curves steep!
-  float apronSunVis = (1.0 - uWaveShadow * 0.65) * (1.0 - (0.55 + 0.42 * uWaveShadow)) * apronMask * mix(0.35, 1.0, grazingDamp) * gargVis;
+  float apronSunVis = (1.0 - uWaveShadow * 0.65) * (1.0 - (0.55 + 0.42 * uWaveShadow)) * apronMask * mix(0.35, 1.0, grazingDamp) * eclipseClear;
   float corrBroad = min(wGgxSpec(N, V, Lcorridor, rBroad), 3.4) * 0.155;
   float corrMid   = min(wGgxSpec(N, V, Lcorridor, rMid), 11.0) * 0.125;
-  col += vec3(1.00, 0.91, 0.74) * (corrBroad + corrMid) * (0.28 + 0.72 * oceanFresnel) * apronSunVis;
+  float corrMicro = min(wGgxSpec(Nmicro, V, Lcorridor, rSharp), 32.0) * 0.105 * (1.0 - smoothstep(22.0, 210.0, dist));
+  vec3 glintChampagne = vec3(1.00, 0.91, 0.74);
+  vec3 glintSparkle   = vec3(1.00, 0.97, 0.90);
+  col += (glintChampagne * (corrBroad + corrMid * 0.80) + glintSparkle * (corrMid * 0.20 + corrMicro)) * (0.28 + 0.72 * oceanFresnel) * apronSunVis;
 
   vec3 LskyOcean = normalize(vec3(uGargantuaDir.x * 0.30, 0.44, uGargantuaDir.z * 0.72));
   float skyGlint = min(wGgxSpec(N, V, LskyOcean, clamp(0.14 + subRough * 0.42, 0.12, 0.40)), 4.8) * 0.052;
-  col += vec3(0.84, 0.90, 0.94) * skyGlint * (0.30 + 0.70 * oceanFresnel) * (1.0 - uWaveShadow * 0.42) * 0.08 * grazingDamp * apronMask * gargVis;
+  float skyMicro = min(wGgxSpec(Nmicro, V, LskyOcean, clamp(0.036 + subRough * 0.22, 0.032, 0.20)), 18.0) * 0.032 * (1.0 - smoothstep(14.0, 130.0, dist));
+  col += vec3(0.84, 0.90, 0.94) * (skyGlint + skyMicro) * (0.30 + 0.70 * oceanFresnel) * (1.0 - uWaveShadow * 0.42) * 0.08 * grazingDamp * apronMask * eclipseClear;
 
   // Wet crisp specular glints dancing across choppy wave-face ridges & breaking chutes (fades when eclipsed)
   vec3 Lspec = normalize(uGargantuaDir + vec3(0.0, 0.26, 0.74));
@@ -499,7 +604,7 @@ void main() {
   float farBoost = mix(1.0, 1.95, smoothstep(3200.0, 9500.0, dist));
   float wallFogAmt = 1.0 - exp(-pow(max(1e-5, dist * uFogDensity * fogScale * farBoost), 1.42));
   float distCap = mix(0.78, 1.0, smoothstep(3000.0, 7200.0, dist));
-  float distFog = mix(oceanFogAmt, clamp(wallFogAmt, 0.0, distCap), smoothstep(0.04, 0.52, vFaceFrac));
+  float distFog = mix(oceanFogAmt, clamp(wallFogAmt, 0.0, distCap), smoothstep(0.14, 0.58, vFaceFrac));
   if (uClipWater > 0.5) {
     // Near-center reflection stays dark (ShallowOcean applies foreground fog),
     // while far flanks fog naturally so foreground water never reflects an un-fogged distant cliff!
@@ -662,6 +767,9 @@ export class MegaWave {
       uProgress: { value: 0 },
       uFogDensity: { value: SHARED_FOG_DENSITY },
       uClipWater: { value: 0 },
+      uHasReflTex: { value: 0 },
+      uReflectionTex: { value: null },
+      uReflMatrix: { value: new THREE.Matrix4() },
       uHorizonColor: { value: SKY_HORIZON_COLOR.clone() },
       uGargantuaDir: { value: GARGANTUA_DIR.clone() },
     };
@@ -744,6 +852,12 @@ export class MegaWave {
     geo.setAttribute('aGrid', new THREE.Float32BufferAttribute(grid, 2));
     geo.setIndex(indices);
     return geo;
+  }
+
+  public bindReflection(reflectionTex: THREE.Texture, reflMatrix: THREE.Matrix4): void {
+    this.uniforms.uReflectionTex.value = reflectionTex;
+    this.uniforms.uReflMatrix.value = reflMatrix;
+    this.uniforms.uHasReflTex.value = 1;
   }
 
   public setBaseHeight(heightMeters: number): void {

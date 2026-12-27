@@ -388,6 +388,7 @@ class GameApp {
     this.scene.add(this.ocean.group);
 
     this.wave = new MegaWave();
+    this.wave.bindReflection(this.reflectionTarget.texture, this.ocean.uniforms.uReflMatrix.value);
     this.scene.add(this.wave.group);
 
     // Photorealistic ballistic water droplets & fine spray mist (zero flat cardboard sheets!)
