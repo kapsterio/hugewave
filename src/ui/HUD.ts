@@ -1,0 +1,770 @@
+import { HudState, PART_DEFINITIONS, QualityTier } from '../types';
+
+export interface HUDCallbacks {
+  onStart: () => void;
+  onRetry: () => void;
+  onToggleQuality: (q: QualityTier) => void;
+  onToggleMute: () => void;
+}
+
+export class HUD {
+  private readonly root: HTMLElement;
+  private titleEl: HTMLElement;
+  private playingEl: HTMLElement;
+  private endEl: HTMLElement;
+  private timerValEl!: HTMLElement;
+  private timerCardEl!: HTMLElement;
+  private earthYearsEl!: HTMLElement;
+  private waveDistEl!: HTMLElement;
+  private waveHeightEl!: HTMLElement;
+  private compassBarEl!: HTMLElement;
+  private compassMarkersEl!: HTMLElement;
+  private systemsListEl!: HTMLElement;
+  private staminaFillEl!: HTMLElement;
+  private dashFillEl!: HTMLElement;
+  private sonarPillEl!: HTMLElement;
+  private bracePillEl!: HTMLElement;
+  private surgeBannerEl!: HTMLElement;
+  private heatWrapEl!: HTMLElement;
+  private heatFillEl!: HTMLElement;
+  private weldWrapEl!: HTMLElement;
+  private weldZoneEl!: HTMLElement;
+  private weldNeedleEl!: HTMLElement;
+  private weldFeedbackEl!: HTMLElement;
+  private spoolWrapEl!: HTMLElement;
+  private spoolFillEl!: HTMLElement;
+  private promptWrapEl!: HTMLElement;
+  private promptMainEl!: HTMLElement;
+  private promptSubEl!: HTMLElement;
+  private ringFgEl!: SVGCircleElement;
+  private subtitleEl!: HTMLElement;
+  private telemetryEl!: HTMLElement;
+  private muteBtnEl!: HTMLElement;
+  private carriedPillEl!: HTMLElement;
+  private endTitleEl!: HTMLElement;
+  private endSubEl!: HTMLElement;
+  private endStatsEl!: HTMLElement;
+  private warnVignetteEl!: HTMLElement;
+  private lastQuality: QualityTier = 'ultra';
+  private lastPhase = '';
+
+  constructor(root: HTMLElement, private readonly cb: HUDCallbacks) {
+    this.root = root;
+    this.root.innerHTML = this.buildMarkup();
+    this.injectStyles();
+
+    this.titleEl = this.root.querySelector('#mp-title')!;
+    this.playingEl = this.root.querySelector('#mp-playing')!;
+    this.endEl = this.root.querySelector('#mp-end')!;
+    this.timerValEl = this.root.querySelector('#mp-timer-val')!;
+    this.timerCardEl = this.root.querySelector('#mp-timer-card')!;
+    this.earthYearsEl = this.root.querySelector('#mp-earth-years')!;
+    this.waveDistEl = this.root.querySelector('#mp-wave-dist')!;
+    this.waveHeightEl = this.root.querySelector('#mp-wave-height')!;
+    this.compassBarEl = this.root.querySelector('.mp-compass-bar')!;
+    this.compassMarkersEl = this.root.querySelector('#mp-compass-markers')!;
+    this.systemsListEl = this.root.querySelector('#mp-systems-list')!;
+    this.staminaFillEl = this.root.querySelector('#mp-stamina-fill')!;
+    this.dashFillEl = this.root.querySelector('#mp-dash-fill')!;
+    this.sonarPillEl = this.root.querySelector('#mp-sonar-pill')!;
+    this.bracePillEl = this.root.querySelector('#mp-brace-pill')!;
+    this.surgeBannerEl = this.root.querySelector('#mp-surge-banner')!;
+    this.heatWrapEl = this.root.querySelector('#mp-heat-wrap')!;
+    this.heatFillEl = this.root.querySelector('#mp-heat-fill')!;
+    this.weldWrapEl = this.root.querySelector('#mp-weld-wrap')!;
+    this.weldZoneEl = this.root.querySelector('#mp-weld-zone')!;
+    this.weldNeedleEl = this.root.querySelector('#mp-weld-needle')!;
+    this.weldFeedbackEl = this.root.querySelector('#mp-weld-feedback')!;
+    this.spoolWrapEl = this.root.querySelector('#mp-spool-wrap')!;
+    this.spoolFillEl = this.root.querySelector('#mp-spool-fill')!;
+    this.promptWrapEl = this.root.querySelector('#mp-prompt-wrap')!;
+    this.promptMainEl = this.root.querySelector('#mp-prompt-main')!;
+    this.promptSubEl = this.root.querySelector('#mp-prompt-sub')!;
+    this.ringFgEl = this.root.querySelector('#mp-ring-fg')!;
+    this.subtitleEl = this.root.querySelector('#mp-subtitle')!;
+    this.telemetryEl = this.root.querySelector('#mp-telemetry')!;
+    this.muteBtnEl = this.root.querySelector('#mp-mute-btn')!;
+    this.carriedPillEl = this.root.querySelector('#mp-carried-pill')!;
+    this.endTitleEl = this.root.querySelector('#mp-end-title')!;
+    this.endSubEl = this.root.querySelector('#mp-end-sub')!;
+    this.endStatsEl = this.root.querySelector('#mp-end-stats')!;
+    this.warnVignetteEl = this.root.querySelector('#mp-warn-vignette')!;
+
+    this.root.querySelector('#mp-start-btn')!.addEventListener('click', () => this.cb.onStart());
+    this.root.querySelector('#mp-retry-btn')!.addEventListener('click', () => this.cb.onRetry());
+    this.muteBtnEl.addEventListener('click', () => this.cb.onToggleMute());
+
+    this.root.querySelectorAll<HTMLButtonElement>('.mp-q-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const q = btn.dataset.q as QualityTier;
+        this.cb.onToggleQuality(q);
+      });
+    });
+  }
+
+  public setVisible(v: boolean): void {
+    this.root.style.display = v ? 'block' : 'none';
+  }
+
+  private buildMarkup(): string {
+    const sysRows = PART_DEFINITIONS.map(
+      (d) => `
+      <div class="mp-sys-row" data-part="${d.id}">
+        <span class="mp-sys-dot" style="--acc:${d.accentCss}"></span>
+        <span class="mp-sys-name">${d.shortName}</span>
+        <span class="mp-sys-trait">${d.traitTag}</span>
+        <span class="mp-sys-state">OFFLINE</span>
+      </div>`
+    ).join('');
+
+    return `
+      <div id="mp-warn-vignette"></div>
+
+      <!-- TITLE OVERLAY -->
+      <section id="mp-title" class="mp-screen">
+        <div class="mp-title-top">
+          <span class="mp-eyebrow">GARGANTUA SYSTEM  //  PLANET MILLER  //  1.30 G  //  1 HR = 7 EARTH YRS</span>
+          <h1 class="mp-h1">MILLER'S PLANET</h1>
+          <div class="mp-sub">TIDAL ESCAPE</div>
+        </div>
+        <div class="mp-title-center">
+          <p class="mp-brief">
+            Ping hydro-sonar to locate five unique Ranger subsystems, lock magnetic boots against incoming precursor surges,
+            precision-weld each bay, and spool the main aerospikes before the 575m tidal wall arrives.
+          </p>
+          <div class="mp-cta-row">
+            <button id="mp-start-btn" class="mp-btn-primary">LAUNCH MISSION</button>
+            <div class="mp-quality-toggle">
+              <button class="mp-q-btn" data-q="high">HIGH</button>
+              <button class="mp-q-btn active" data-q="ultra">ULTRA</button>
+            </div>
+          </div>
+          <div class="mp-controls-strip">
+            <span><b>WASD</b> WADE</span>
+            <span><b>SHIFT</b> SURGE / RCS DASH</span>
+            <span><b>F / RMB</b> HYDRO-SONAR</span>
+            <span><b>SPACE</b> MAG-LOCK / WELD LOCK</span>
+            <span><b>E</b> CUT / PICKUP / WELD</span>
+            <span><b>Q</b> TOSS MODULE</span>
+            <span><b>V</b> 1P / 3P</span>
+            <span><b>M</b> AUDIO</span>
+          </div>
+        </div>
+      </section>
+
+      <!-- ACTIVE GAMEPLAY HUD -->
+      <section id="mp-playing" class="mp-screen" style="display:none;">
+        <!-- Top Compass Tape -->
+        <div class="mp-compass-wrap">
+          <div class="mp-compass-bar">
+            <div class="mp-compass-center-tick"></div>
+            <div id="mp-compass-markers"></div>
+          </div>
+          <div id="mp-surge-banner" class="mp-surge-banner" style="display:none;"></div>
+        </div>
+
+        <!-- Top-Right Countdown, Relativistic Earth Years & Wave Telemetry -->
+        <div id="mp-timer-card" class="mp-card mp-timer-card">
+          <div class="mp-card-label">IMPACT COUNTDOWN</div>
+          <div id="mp-timer-val" class="mp-timer-val">05:00.00</div>
+          <div class="mp-earth-row">
+            <span class="mp-k">EARTH TIME LOST</span>
+            <b id="mp-earth-years">+0.00 YRS</b>
+          </div>
+          <div class="mp-wave-meta">
+            <div><span class="mp-k">WALL</span> <b id="mp-wave-dist">2400m</b></div>
+            <div><span class="mp-k">CREST</span> <b id="mp-wave-height">320m</b></div>
+          </div>
+        </div>
+
+        <!-- Top-Left Controls Utility -->
+        <div class="mp-util-row">
+          <button id="mp-mute-btn" class="mp-pill-btn">AUDIO ON</button>
+          <div id="mp-sonar-pill" class="mp-tact-pill ready">[F] SONAR READY</div>
+          <div id="mp-brace-pill" class="mp-tact-pill">[SPACE] MAG-LOCK</div>
+          <div id="mp-carried-pill" class="mp-carried-pill" style="display:none;"></div>
+        </div>
+
+        <!-- Bottom-Left Systems Checklist + O2 / RCS Bars -->
+        <div class="mp-card mp-systems-card">
+          <div class="mp-card-label">RANGER 01 SUBSYSTEMS</div>
+          <div id="mp-systems-list">${sysRows}</div>
+          <div class="mp-stamina-wrap">
+            <div class="mp-bar-row"><span class="mp-k">SUIT O2 / EXERTION</span></div>
+            <div class="mp-stamina-track"><div id="mp-stamina-fill"></div></div>
+            <div class="mp-bar-row" style="margin-top:6px;"><span class="mp-k">RCS HYDRO-DASH [SHIFT]</span></div>
+            <div class="mp-stamina-track"><div id="mp-dash-fill"></div></div>
+          </div>
+        </div>
+
+        <!-- Active Igniter Thermal Gauge (only while carrying Igniter) -->
+        <div id="mp-heat-wrap" class="mp-heat-wrap" style="display:none;">
+          <div class="mp-heat-hdr">
+            <span>IGNITER THERMAL CORE</span>
+            <span class="mp-heat-hint">[SPACE] DIP-QUENCH</span>
+          </div>
+          <div class="mp-heat-track"><div id="mp-heat-fill"></div></div>
+        </div>
+
+        <!-- Active Skill-Based Plasma Arc Welding Sweet-Spot Gauge -->
+        <div id="mp-weld-wrap" class="mp-weld-wrap" style="display:none;">
+          <div class="mp-weld-hdr">
+            <span>PLASMA ARC LOCK</span>
+            <span class="mp-weld-hint">TAP [SPACE] OR [CLICK] IN SWEET SPOT</span>
+          </div>
+          <div class="mp-weld-track">
+            <div id="mp-weld-zone" class="mp-weld-zone"></div>
+            <div id="mp-weld-needle" class="mp-weld-needle"></div>
+          </div>
+          <div id="mp-weld-feedback" class="mp-weld-feedback"></div>
+        </div>
+
+        <!-- Interactive Launch Thrust Spool Bar -->
+        <div id="mp-spool-wrap" class="mp-spool-wrap" style="display:none;">
+          <div class="mp-weld-hdr">
+            <span>MAIN AEROSPIKE IGNITION</span>
+            <span class="mp-weld-hint">HOLD [SPACE] / [W] — FULL THRUST!</span>
+          </div>
+          <div class="mp-spool-track"><div id="mp-spool-fill"></div></div>
+        </div>
+
+        <!-- Center-Bottom Interaction Prompt + Repair Ring -->
+        <div id="mp-prompt-wrap" class="mp-prompt-wrap" style="display:none;">
+          <svg class="mp-ring" viewBox="0 0 64 64">
+            <circle class="mp-ring-bg" cx="32" cy="32" r="26" />
+            <circle id="mp-ring-fg" class="mp-ring-fg" cx="32" cy="32" r="26" stroke-dasharray="163.36" stroke-dashoffset="163.36" />
+          </svg>
+          <div class="mp-prompt-text">
+            <div id="mp-prompt-main"></div>
+            <div id="mp-prompt-sub"></div>
+          </div>
+        </div>
+
+        <!-- Radio Subtitle -->
+        <div id="mp-subtitle" class="mp-subtitle"></div>
+
+        <!-- Optional Telemetry -->
+        <div id="mp-telemetry" class="mp-telemetry" style="display:none;"></div>
+      </section>
+
+      <!-- END SCREEN (ESCAPED / WIPED OUT) -->
+      <section id="mp-end" class="mp-screen mp-end-overlay" style="display:none;">
+        <div class="mp-end-box">
+          <div class="mp-eyebrow" id="mp-end-eyebrow">MISSION DEBRIEF</div>
+          <h2 id="mp-end-title" class="mp-end-title">ORBIT ACHIEVED</h2>
+          <p id="mp-end-sub" class="mp-end-sub"></p>
+          <div id="mp-end-stats" class="mp-end-stats"></div>
+          <button id="mp-retry-btn" class="mp-btn-primary">PLAY AGAIN</button>
+        </div>
+      </section>
+    `;
+  }
+
+  private injectStyles(): void {
+    const style = document.createElement('style');
+    style.textContent = `
+      .mp-screen { position: fixed; inset: 0; pointer-events: none; }
+      #mp-warn-vignette {
+        position: fixed; inset: 0; pointer-events: none; opacity: 0;
+        background: radial-gradient(circle at 50% 50%, transparent 56%, rgba(168, 42, 34, 0.42) 100%);
+        transition: opacity 0.25s ease;
+      }
+
+      /* TITLE */
+      #mp-title {
+        display: flex; flex-direction: column; justify-content: space-between;
+        padding: 36px 52px 38px;
+        background: linear-gradient(180deg, rgba(16, 26, 34, 0.42) 0%, rgba(16, 26, 34, 0.04) 40%, rgba(10, 18, 25, 0.56) 100%);
+      }
+      .mp-title-top { display: flex; flex-direction: column; gap: 6px; }
+      .mp-eyebrow {
+        font-family: 'SF Mono', 'Menlo', monospace;
+        font-size: 11px; letter-spacing: 0.26em; color: rgba(232, 240, 246, 0.85);
+      }
+      .mp-title-center { max-width: 760px; }
+      .mp-h1 {
+        font-size: clamp(38px, 6vw, 68px); font-weight: 300; letter-spacing: 0.2em;
+        color: #f4f8fb; text-shadow: 0 4px 28px rgba(8, 16, 24, 0.48);
+        line-height: 1.05;
+      }
+      .mp-sub {
+        font-family: 'SF Mono', 'Menlo', monospace;
+        font-size: 14px; letter-spacing: 0.48em; color: rgba(255, 198, 128, 0.92);
+        margin-top: 8px; text-shadow: 0 2px 12px rgba(0,0,0,0.4);
+      }
+      .mp-brief {
+        margin-top: 18px; font-size: 13.5px; line-height: 1.65;
+        color: rgba(230, 238, 244, 0.88); max-width: 580px;
+        text-shadow: 0 1px 10px rgba(0,0,0,0.45);
+      }
+      .mp-cta-row {
+        display: flex; align-items: center; gap: 18px; margin-top: 24px; pointer-events: auto;
+      }
+      .mp-btn-primary {
+        border: 1px solid rgba(255, 255, 255, 0.58);
+        background: rgba(15, 25, 34, 0.62); backdrop-filter: blur(10px);
+        color: #f5f9fc; font-family: 'SF Mono', 'Menlo', monospace;
+        font-size: 12px; letter-spacing: 0.26em; padding: 14px 30px;
+        cursor: pointer; transition: all 0.2s ease;
+      }
+      .mp-btn-primary:hover {
+        background: rgba(240, 247, 252, 0.92); color: #0c161e; border-color: #fff;
+      }
+      .mp-quality-toggle {
+        display: inline-flex; border: 1px solid rgba(255,255,255,0.28);
+        background: rgba(14, 22, 30, 0.45); backdrop-filter: blur(8px);
+      }
+      .mp-q-btn {
+        border: none; background: transparent; color: rgba(220, 232, 240, 0.7);
+        font-family: 'SF Mono', 'Menlo', monospace; font-size: 10px;
+        letter-spacing: 0.18em; padding: 10px 14px; cursor: pointer;
+      }
+      .mp-q-btn.active { background: rgba(242, 248, 252, 0.92); color: #0c161e; font-weight: 700; }
+      .mp-controls-strip {
+        margin-top: 22px; display: flex; flex-wrap: wrap; gap: 12px 16px;
+        font-family: 'SF Mono', 'Menlo', monospace; font-size: 9.5px;
+        letter-spacing: 0.12em; color: rgba(222, 232, 238, 0.80);
+      }
+      .mp-controls-strip b {
+        color: #fff; border: 1px solid rgba(255,255,255,0.26);
+        padding: 2px 6px; margin-right: 5px; font-weight: 600;
+      }
+
+      /* CARDS */
+      .mp-card {
+        position: fixed;
+        background: rgba(10, 17, 24, 0.72);
+        border: 1px solid rgba(215, 230, 240, 0.22);
+        padding: 12px 16px;
+      }
+      .mp-card-label {
+        font-family: 'SF Mono', 'Menlo', monospace;
+        font-size: 9px; letter-spacing: 0.24em; color: rgba(190, 210, 224, 0.72);
+        margin-bottom: 6px;
+      }
+
+      /* COMPASS + SURGE BANNER */
+      .mp-compass-wrap {
+        position: fixed; top: 18px; left: 50%; transform: translateX(-50%);
+        width: min(620px, 56vw);
+        display: flex; flex-direction: column; align-items: center; gap: 8px;
+      }
+      .mp-compass-bar {
+        position: relative; width: 100%; height: 64px; overflow: hidden;
+        background: linear-gradient(90deg, transparent, rgba(10,18,25,0.54) 14%, rgba(10,18,25,0.54) 86%, transparent);
+        border-bottom: 1px solid rgba(215, 230, 240, 0.22);
+        transition: filter 0.12s ease;
+      }
+      .mp-compass-center-tick {
+        position: absolute; left: 50%; bottom: 0; width: 1px; height: 10px;
+        background: rgba(255,255,255,0.85); transform: translateX(-50%);
+      }
+      .mp-cm {
+        position: absolute; transform: translateX(-50%);
+        display: inline-flex; align-items: center; gap: 5px;
+        padding: 2px 6px; border-radius: 2px;
+        background: rgba(8, 14, 20, 0.56);
+        font-family: 'SF Mono', 'Menlo', monospace; font-size: 9.5px;
+        font-weight: 600; letter-spacing: 0.08em; white-space: nowrap;
+        text-shadow: 0 1px 4px rgba(0,0,0,0.95);
+      }
+      .mp-cm-dist { font-size: 8.5px; opacity: 0.86; font-weight: 400; }
+
+      .mp-surge-banner {
+        padding: 6px 18px;
+        background: rgba(135, 34, 26, 0.86);
+        border: 1px solid rgba(255, 138, 118, 0.78);
+        color: #fff2ee; font-family: 'SF Mono', 'Menlo', monospace;
+        font-size: 10.5px; font-weight: 600; letter-spacing: 0.16em;
+        text-shadow: 0 1px 6px rgba(0,0,0,0.8);
+      }
+      .mp-surge-banner.safe {
+        background: rgba(16, 78, 58, 0.78);
+        border-color: rgba(82, 235, 174, 0.75);
+        color: #d6fff0;
+      }
+
+      /* TIMER & EARTH YEARS */
+      .mp-timer-card { top: 20px; right: 24px; min-width: 214px; text-align: right; }
+      .mp-timer-card.danger { border-color: rgba(255, 92, 74, 0.72); }
+      .mp-timer-val {
+        font-family: 'SF Mono', 'Menlo', monospace;
+        font-size: 26px; font-weight: 500; letter-spacing: 0.08em; color: #f6f9fc;
+        font-variant-numeric: tabular-nums;
+      }
+      .mp-timer-card.danger .mp-timer-val { color: #ff7766; }
+      .mp-earth-row {
+        display: flex; justify-content: space-between; align-items: baseline; gap: 12px;
+        margin-top: 5px; padding: 4px 0; border-top: 1px solid rgba(255,255,255,0.10);
+        border-bottom: 1px solid rgba(255,255,255,0.10);
+        font-family: 'SF Mono', 'Menlo', monospace; font-size: 10px;
+      }
+      #mp-earth-years { color: #ffd180; letter-spacing: 0.08em; font-variant-numeric: tabular-nums; }
+      .mp-wave-meta {
+        display: flex; justify-content: flex-end; gap: 14px; margin-top: 6px;
+        font-family: 'SF Mono', 'Menlo', monospace; font-size: 10px;
+      }
+      .mp-k { color: rgba(182, 200, 214, 0.72); letter-spacing: 0.14em; }
+
+      /* UTILITY PILLS */
+      .mp-util-row {
+        position: fixed; top: 20px; left: 24px; display: flex; flex-wrap: wrap; gap: 8px; align-items: center; max-width: 34vw;
+      }
+      .mp-pill-btn {
+        pointer-events: auto; cursor: pointer;
+        background: rgba(11, 19, 26, 0.74);
+        border: 1px solid rgba(215, 230, 240, 0.26);
+        color: #dce6ee; font-family: 'SF Mono', 'Menlo', monospace;
+        font-size: 9px; letter-spacing: 0.16em; padding: 6px 11px;
+      }
+      .mp-tact-pill {
+        background: rgba(10, 18, 25, 0.72);
+        border: 1px solid rgba(180, 210, 230, 0.24);
+        color: rgba(200, 218, 230, 0.80); font-family: 'SF Mono', 'Menlo', monospace;
+        font-size: 9px; letter-spacing: 0.14em; padding: 6px 10px;
+      }
+      .mp-tact-pill.ready { border-color: rgba(90, 218, 255, 0.58); color: #8be6ff; }
+      .mp-tact-pill.active {
+        background: rgba(20, 74, 58, 0.86); border-color: rgba(74, 235, 168, 0.82); color: #8dffcf;
+      }
+      .mp-carried-pill {
+        background: rgba(24, 38, 50, 0.86);
+        border: 1px solid rgba(255, 200, 100, 0.62);
+        color: #ffd98a; font-family: 'SF Mono', 'Menlo', monospace;
+        font-size: 9.5px; letter-spacing: 0.14em; padding: 6px 11px;
+      }
+
+      /* SYSTEMS */
+      .mp-systems-card { bottom: 24px; left: 24px; width: 276px; }
+      .mp-sys-row {
+        display: grid; grid-template-columns: 10px 76px 1fr auto; align-items: center;
+        gap: 6px; padding: 3px 0;
+        font-family: 'SF Mono', 'Menlo', monospace; font-size: 10px; letter-spacing: 0.06em;
+      }
+      .mp-sys-dot {
+        width: 6px; height: 6px; border-radius: 50%;
+        background: rgba(255,255,255,0.22);
+      }
+      .mp-sys-row.scattered .mp-sys-dot { background: var(--acc); box-shadow: 0 0 8px var(--acc); }
+      .mp-sys-row.carried .mp-sys-dot { background: #ffd166; box-shadow: 0 0 8px #ffd166; }
+      .mp-sys-row.installed .mp-sys-dot { background: #38e59b; box-shadow: 0 0 8px #38e59b; }
+      .mp-sys-trait { color: rgba(164, 198, 218, 0.68); font-size: 8.5px; letter-spacing: 0.08em; }
+      .mp-sys-state { font-size: 8.5px; color: rgba(255, 118, 98, 0.85); }
+      .mp-sys-row.carried .mp-sys-state { color: #ffd166; }
+      .mp-sys-row.installed .mp-sys-state { color: #38e59b; }
+
+      .mp-stamina-wrap { margin-top: 10px; padding-top: 8px; border-top: 1px solid rgba(255,255,255,0.12); }
+      .mp-bar-row { display: flex; justify-content: space-between; }
+      .mp-stamina-wrap .mp-k { font-size: 8.5px; font-family: 'SF Mono', 'Menlo', monospace; color: rgba(218, 232, 242, 0.88); }
+      .mp-stamina-track {
+        height: 4px; background: rgba(255,255,255,0.14); margin-top: 4px; overflow: hidden;
+      }
+      #mp-stamina-fill {
+        height: 100%; width: 100%; background: linear-gradient(90deg, #58d4ff, #d4f4ff);
+        transition: width 0.08s linear;
+      }
+      #mp-dash-fill {
+        height: 100%; width: 100%; background: linear-gradient(90deg, #ff9e44, #ffe08a);
+        transition: width 0.08s linear;
+      }
+
+      /* IGNITER THERMAL & WELD MINIGAME & SPOOL */
+      .mp-heat-wrap, .mp-weld-wrap, .mp-spool-wrap {
+        position: fixed; bottom: 178px; left: 50%; transform: translateX(-50%);
+        width: 340px; padding: 10px 16px;
+        background: rgba(10, 18, 25, 0.86);
+        border: 1px solid rgba(215, 234, 248, 0.36);
+        font-family: 'SF Mono', 'Menlo', monospace;
+      }
+      .mp-heat-hdr, .mp-weld-hdr {
+        display: flex; justify-content: space-between; align-items: center;
+        font-size: 9.5px; letter-spacing: 0.14em; color: #e4f2fb; margin-bottom: 7px;
+      }
+      .mp-heat-hint, .mp-weld-hint { color: #ffd180; font-size: 8.5px; letter-spacing: 0.1em; }
+      .mp-heat-track, .mp-spool-track {
+        height: 7px; background: rgba(255,255,255,0.14); overflow: hidden;
+      }
+      #mp-heat-fill {
+        height: 100%; width: 0%; background: linear-gradient(90deg, #ffb74d, #ff5238);
+      }
+      #mp-spool-fill {
+        height: 100%; width: 0%; background: linear-gradient(90deg, #42b8ff, #d6f6ff);
+      }
+      .mp-weld-track {
+        position: relative; height: 14px; background: rgba(255,255,255,0.12);
+        border: 1px solid rgba(255,255,255,0.22); overflow: hidden;
+      }
+      .mp-weld-zone {
+        position: absolute; top: 0; bottom: 0;
+        background: linear-gradient(90deg, rgba(64, 224, 208, 0.35), rgba(255, 214, 102, 0.72), rgba(64, 224, 208, 0.35));
+        border-left: 1px solid #ffd166; border-right: 1px solid #ffd166;
+      }
+      .mp-weld-needle {
+        position: absolute; top: -2px; bottom: -2px; width: 4px;
+        background: #ffffff; box-shadow: 0 0 10px #7ce8ff;
+        transform: translateX(-50%);
+      }
+      .mp-weld-feedback {
+        margin-top: 6px; min-height: 13px; text-align: center;
+        font-size: 10px; font-weight: 700; letter-spacing: 0.18em;
+      }
+      .mp-weld-feedback.perfect { color: #4ef0a8; }
+      .mp-weld-feedback.miss { color: #ff7e6b; }
+
+      /* PROMPT + REPAIR RING */
+      .mp-prompt-wrap {
+        position: fixed; bottom: 104px; left: 50%; transform: translateX(-50%);
+        display: flex; align-items: center; gap: 14px;
+        background: rgba(10, 18, 25, 0.82);
+        border: 1px solid rgba(220, 236, 248, 0.36);
+        padding: 10px 20px 10px 12px;
+      }
+      .mp-ring { width: 42px; height: 42px; transform: rotate(-90deg); }
+      .mp-ring-bg { fill: none; stroke: rgba(255,255,255,0.16); stroke-width: 4; }
+      .mp-ring-fg { fill: none; stroke: #ffd166; stroke-width: 4; stroke-linecap: round; }
+      #mp-prompt-main {
+        font-family: 'SF Mono', 'Menlo', monospace; font-size: 12px;
+        letter-spacing: 0.16em; color: #f6f9fc;
+      }
+      #mp-prompt-sub {
+        font-family: 'SF Mono', 'Menlo', monospace; font-size: 9px;
+        letter-spacing: 0.12em; color: rgba(200, 218, 230, 0.78); margin-top: 3px;
+      }
+
+      /* SUBTITLE */
+      .mp-subtitle {
+        position: fixed; bottom: 32px; left: 50%; transform: translateX(-50%);
+        font-family: 'SF Mono', 'Menlo', monospace; font-size: 11px;
+        letter-spacing: 0.14em; color: rgba(246, 250, 252, 0.96);
+        background: rgba(8, 14, 20, 0.72);
+        padding: 6px 16px; border-radius: 2px;
+        text-shadow: 0 1px 6px rgba(0,0,0,0.9);
+        max-width: 62vw; text-align: center;
+      }
+
+      /* TELEMETRY */
+      .mp-telemetry {
+        position: fixed; bottom: 24px; right: 24px;
+        font-family: 'SF Mono', 'Menlo', monospace; font-size: 10px;
+        color: rgba(220, 236, 246, 0.78);
+        background: rgba(10, 18, 25, 0.56); padding: 6px 10px;
+        border: 1px solid rgba(255,255,255,0.14);
+      }
+
+      /* END SCREEN */
+      .mp-end-overlay {
+        display: flex; align-items: center; justify-content: center;
+        background: rgba(8, 14, 20, 0.26); backdrop-filter: blur(1.5px);
+        pointer-events: auto;
+      }
+      .mp-end-box {
+        text-align: center; padding: 44px 56px;
+        background: rgba(12, 22, 30, 0.80);
+        border: 1px solid rgba(220, 236, 248, 0.28);
+      }
+      .mp-end-title {
+        font-size: 38px; font-weight: 300; letter-spacing: 0.24em; margin: 12px 0;
+      }
+      .mp-end-sub {
+        font-size: 13px; color: rgba(215, 228, 236, 0.85); margin-bottom: 22px;
+      }
+      .mp-end-stats {
+        display: flex; flex-wrap: wrap; justify-content: center; gap: 22px; margin-bottom: 28px;
+        font-family: 'SF Mono', 'Menlo', monospace; font-size: 11px; color: #dbe8f2;
+      }
+      .mp-rank-badge { color: #ffd166; font-size: 15px; }
+    `;
+    document.head.appendChild(style);
+  }
+
+  public update(s: HudState): void {
+    if (s.phase !== this.lastPhase) {
+      this.lastPhase = s.phase;
+      this.titleEl.style.display = s.phase === 'title' ? 'flex' : 'none';
+      this.playingEl.style.display = s.phase === 'playing' || s.phase === 'launching' ? 'block' : 'none';
+      this.endEl.style.display = s.phase === 'escaped' || s.phase === 'wiped_out' ? 'flex' : 'none';
+
+      if (s.phase === 'escaped') {
+        this.root.querySelector('#mp-end-eyebrow')!.textContent = 'RANGER 01 // ORBITAL INSERTION';
+        this.endTitleEl.textContent = 'ESCAPED';
+        this.endTitleEl.style.color = '#7df0b8';
+        this.endSubEl.textContent = 'Cleared Miller’s gravity well ahead of the tidal surge.';
+        this.endStatsEl.innerHTML = `
+          <div>RANK <b class="mp-rank-badge">${s.missionRank}</b></div>
+          <div>ELAPSED <b>${s.finalElapsed.toFixed(1)}s</b></div>
+          <div>EARTH LOST <b>+${s.earthYearsLost.toFixed(2)} YRS</b></div>
+          <div>PERFECT WELDS <b>${s.perfectWelds}</b></div>
+          <div>SURGES HELD <b>${s.surgesSurvived}</b></div>
+        `;
+      } else if (s.phase === 'wiped_out') {
+        this.root.querySelector('#mp-end-eyebrow')!.textContent = 'TELEMETRY LOST';
+        this.endTitleEl.textContent = 'SIGNAL LOST';
+        this.endTitleEl.style.color = '#ff7766';
+        this.endSubEl.textContent = 'Tidal wall overran the landing site before ignition.';
+        this.endStatsEl.innerHTML = `
+          <div>SYSTEMS <b>${s.installedCount}/5</b></div>
+          <div>EARTH LOST <b>+${s.earthYearsLost.toFixed(2)} YRS</b></div>
+          <div>WALL HEIGHT <b>${Math.round(s.waveHeight)}m</b></div>
+        `;
+      }
+    }
+
+    if (s.quality !== this.lastQuality) {
+      this.lastQuality = s.quality;
+      this.root.querySelectorAll<HTMLButtonElement>('.mp-q-btn').forEach((btn) => {
+        btn.classList.toggle('active', btn.dataset.q === s.quality);
+      });
+    }
+
+    if (s.phase !== 'playing' && s.phase !== 'launching') return;
+
+    // Timer format MM:SS.CC + Live Earth Years Lost!
+    const t = Math.max(0, s.timeRemaining);
+    const mins = Math.floor(t / 60);
+    const secs = Math.floor(t % 60);
+    const cs = Math.floor((t % 1) * 100);
+    this.timerValEl.textContent = `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}.${String(cs).padStart(2, '0')}`;
+    this.earthYearsEl.textContent = `+${s.earthYearsLost.toFixed(2)} YRS`;
+    this.timerCardEl.classList.toggle('danger', t < 60);
+    this.waveDistEl.textContent = `${Math.round(s.waveDistance)}m`;
+    this.waveHeightEl.textContent = `${Math.round(s.waveHeight)}m`;
+
+    // Warning red vignette under low time or active surge
+    const surgeUrgency = s.surgeDistance !== null && s.surgeDistance < 55 && !s.bracing && !s.sheltered ? 0.55 : 0;
+    const warnAmt = Math.max(s.waveWarningLevel, surgeUrgency);
+    this.warnVignetteEl.style.opacity = String(warnAmt * (0.4 + 0.35 * Math.sin(performance.now() * 0.008)));
+
+    // Compass static flicker when carrying Bus Relay
+    this.compassBarEl.style.filter = s.emStatic > 0.25 ? `contrast(1.3) opacity(${(1 - s.emStatic * 0.55).toFixed(2)})` : 'none';
+
+    // Compass markers across 3 non-overlapping rows (part markers fade subtly unless sonar-locked!)
+    const visible = s.markers
+      .map((m) => ({ m, pct: 50 - (m.angleOffset / (Math.PI * 0.58)) * 48 }))
+      .filter((x) => x.pct > 7 && x.pct < 93)
+      .sort((a, b) => a.pct - b.pct);
+    const placedLanes: number[][] = [[], [], []];
+    let cmHtml = '';
+    for (const item of visible) {
+      let lane = 0;
+      for (let l = 0; l < 3; l++) {
+        if (!placedLanes[l].some((px) => Math.abs(px - item.pct) < 20.5)) {
+          lane = l;
+          break;
+        }
+        lane = l;
+      }
+      placedLanes[lane].push(item.pct);
+      const topPx = lane === 0 ? 4 : lane === 1 ? 22 : 40;
+      const op = item.m.kind === 'part' ? (0.38 + item.m.clarity * 0.62).toFixed(2) : '1';
+      const distLabel = item.m.kind === 'part' && item.m.clarity < 0.25 ? '??m' : `${Math.round(item.m.distance)}m`;
+      cmHtml += `<div class="mp-cm" style="left:${item.pct.toFixed(1)}%;top:${topPx}px;color:${item.m.color};opacity:${op};">
+        <span>${item.m.label}</span>
+        <span class="mp-cm-dist">${distLabel}</span>
+      </div>`;
+    }
+      if (this.compassMarkersEl.innerHTML !== cmHtml) {
+        this.compassMarkersEl.innerHTML = cmHtml;
+      }
+
+    // Precursor Surge Banner
+    if (s.surgeWarning) {
+      this.surgeBannerEl.style.display = 'block';
+      const distTxt = s.surgeDistance !== null ? ` (${Math.round(s.surgeDistance)}m)` : '';
+      this.surgeBannerEl.textContent = `${s.surgeWarning}${distTxt}`;
+      const isSafe = s.bracing || s.sheltered || s.surgeWarning.includes('SURVIVED') || s.surgeWarning.includes('DEFLECTED');
+      this.surgeBannerEl.classList.toggle('safe', isSafe);
+    } else {
+      this.surgeBannerEl.style.display = 'none';
+    }
+
+    // Tactical Pills (Sonar + Mag-Lock / Sheltered)
+    if (s.sonarCooldown <= 0.05) {
+      this.sonarPillEl.textContent = '[F] SONAR READY';
+      this.sonarPillEl.className = 'mp-tact-pill ready';
+    } else {
+      this.sonarPillEl.textContent = `[F] SONAR ${s.sonarCooldown.toFixed(1)}s`;
+      this.sonarPillEl.className = 'mp-tact-pill';
+    }
+
+    if (s.bracing) {
+      this.bracePillEl.textContent = 'MAG-LOCK ENGAGED';
+      this.bracePillEl.className = 'mp-tact-pill active';
+    } else if (s.sheltered) {
+      this.bracePillEl.textContent = 'SHELTERED (COVER)';
+      this.bracePillEl.className = 'mp-tact-pill active';
+    } else {
+      this.bracePillEl.textContent = '[SPACE] MAG-LOCK';
+      this.bracePillEl.className = 'mp-tact-pill';
+    }
+
+    // Systems rows
+    for (const part of s.parts) {
+      const row = this.systemsListEl.querySelector(`[data-part="${part.id}"]`);
+      if (!row) continue;
+      row.className = `mp-sys-row ${part.status}`;
+      row.querySelector('.mp-sys-state')!.textContent =
+        part.status === 'installed' ? 'ONLINE' : part.status === 'carried' ? 'CARRIED' : 'OFFLINE';
+    }
+
+    this.staminaFillEl.style.width = `${Math.round(s.stamina * 100)}%`;
+    this.dashFillEl.style.width = `${Math.round(s.dashCharge * 100)}%`;
+    this.muteBtnEl.textContent = s.muted ? 'AUDIO MUTED' : 'AUDIO ON';
+
+    if (s.carriedPartId) {
+      const def = PART_DEFINITIONS.find((d) => d.id === s.carriedPartId);
+      this.carriedPillEl.style.display = 'block';
+      this.carriedPillEl.textContent = def ? `CARRYING: ${def.shortName} (${def.traitTag}) — [Q] TOSS` : '';
+    } else {
+      this.carriedPillEl.style.display = 'none';
+    }
+
+    // Igniter Thermal Core Gauge
+    if (s.carriedPartId === 'igniter' && !s.weldGame.active && s.phase === 'playing') {
+      this.heatWrapEl.style.display = 'block';
+      this.heatFillEl.style.width = `${Math.round(s.igniterHeat * 100)}%`;
+    } else {
+      this.heatWrapEl.style.display = 'none';
+    }
+
+    // Skill-Based Active Plasma Welding Minigame
+    if (s.weldGame.active && s.phase === 'playing') {
+      this.weldWrapEl.style.display = 'block';
+      this.weldZoneEl.style.left = `${(s.weldGame.zoneStart * 100).toFixed(1)}%`;
+      this.weldZoneEl.style.width = `${((s.weldGame.zoneEnd - s.weldGame.zoneStart) * 100).toFixed(1)}%`;
+      this.weldNeedleEl.style.left = `${(s.weldGame.needle * 100).toFixed(1)}%`;
+      this.weldFeedbackEl.textContent = s.weldGame.feedbackText ?? '';
+      this.weldFeedbackEl.className = `mp-weld-feedback ${s.weldGame.feedbackKind ?? ''}`;
+    } else {
+      this.weldWrapEl.style.display = 'none';
+    }
+
+    // Interactive Launch Thrust Spool Bar
+    if (s.phase === 'launching' && s.launchSpool < 0.99) {
+      this.spoolWrapEl.style.display = 'block';
+      this.spoolFillEl.style.width = `${Math.round(s.launchSpool * 100)}%`;
+    } else {
+      this.spoolWrapEl.style.display = 'none';
+    }
+
+    if (s.promptText && s.phase === 'playing') {
+      this.promptWrapEl.style.display = 'flex';
+      this.promptMainEl.textContent = s.promptText;
+      this.promptSubEl.textContent = s.promptSubtext ?? '';
+      const circ = 163.36;
+      this.ringFgEl.style.strokeDashoffset = String(circ * (1 - s.repairProgress));
+      this.ringFgEl.style.stroke = s.repairProgress > 0.01 ? '#38e59b' : '#ffd166';
+    } else {
+      this.promptWrapEl.style.display = 'none';
+    }
+
+    this.subtitleEl.textContent = s.subtitle ?? '';
+    this.subtitleEl.style.display = s.subtitle ? 'block' : 'none';
+
+    if (s.showTelemetry) {
+      this.telemetryEl.style.display = 'block';
+      this.telemetryEl.textContent = `${s.fps.toFixed(0)} FPS | ${s.frameTimeMs.toFixed(1)}ms | ${s.drawCalls} DC | ${(s.triangles / 1000).toFixed(0)}k TRI`;
+    } else {
+      this.telemetryEl.style.display = 'none';
+    }
+  }
+}
