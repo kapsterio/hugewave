@@ -6,7 +6,11 @@ import { KimodoMotionEngine, KimodoMotionClip } from './KimodoMotionEngine';
 
 export interface AstronautEvents {
   onFootstep: (worldX: number, worldZ: number, dirX: number, dirZ: number, speed: number, isKick: boolean) => void;
-  onLegMove?: (leftX: number, leftZ: number, rightX: number, rightZ: number, speed: number, velX: number, velZ: number) => void;
+  onLegMove?: (
+    leftX: number, leftZ: number, leftVx: number, leftVz: number,
+    rightX: number, rightZ: number, rightVx: number, rightVz: number,
+    speed: number
+  ) => void;
 }
 
 export class AstronautController {
@@ -31,6 +35,9 @@ export class AstronautController {
   private forcedWadingSpeed = 0;
   private lastFwdInput = 0;
   private lastRightInput = 0;
+  private prevLeftFoot = new THREE.Vector3();
+  private prevRightFoot = new THREE.Vector3();
+  private hasPrevFeet = false;
 
   constructor(private readonly rig: AstronautRig) {
     this.syncRigTransform();
@@ -145,11 +152,8 @@ export class AstronautController {
       this.velocity.z += (dirZ * maxSpd - this.velocity.z) * Math.min(1, accel * dt);
 
       if (firstPerson && alignYawToCamera) {
-        const targetYaw = cameraYaw + Math.PI;
-        let dYaw = targetYaw - this.yaw;
-        while (dYaw > Math.PI) dYaw -= Math.PI * 2;
-        while (dYaw < -Math.PI) dYaw += Math.PI * 2;
-        this.yaw += dYaw * Math.min(1, dt * 14.0);
+        // Tight yaw alignment in True First-Person so torso/shoulders always match view cleanly
+        this.yaw = cameraYaw + Math.PI;
       } else {
         const targetYaw = Math.atan2(dirX, dirZ);
         let dYaw = targetYaw - this.yaw;
@@ -163,12 +167,8 @@ export class AstronautController {
       this.velocity.z -= this.velocity.z * Math.min(1, drag * dt);
       this.stamina = Math.min(1, this.stamina + dt * 0.20 * regenMult);
 
-      if (firstPerson && enabled && !this.isRepairing && alignYawToCamera) {
-        const targetYaw = cameraYaw + Math.PI;
-        let dYaw = targetYaw - this.yaw;
-        while (dYaw > Math.PI) dYaw -= Math.PI * 2;
-        while (dYaw < -Math.PI) dYaw += Math.PI * 2;
-        this.yaw += dYaw * Math.min(1, dt * 11.0);
+      if (firstPerson && enabled && alignYawToCamera) {
+        this.yaw = cameraYaw + Math.PI;
       }
     }
 
@@ -230,19 +230,45 @@ export class AstronautController {
     });
 
     if (events.onLegMove && this.moveSpeed > 0.15) {
+      const invDt = dt > 0.001 ? 1 / dt : 60;
       const hasVel = Math.abs(this.velocity.x) + Math.abs(this.velocity.z) > 0.05;
-      const vx = hasVel ? this.velocity.x : Math.sin(this.yaw) * this.moveSpeed;
-      const vz = hasVel ? this.velocity.z : Math.cos(this.yaw) * this.moveSpeed;
+      const baseVx = hasVel ? this.velocity.x : Math.sin(this.yaw) * this.moveSpeed;
+      const baseVz = hasVel ? this.velocity.z : Math.cos(this.yaw) * this.moveSpeed;
+
+      let lvx = baseVx;
+      let lvz = baseVz;
+      let rvx = baseVx;
+      let rvz = baseVz;
+      if (this.hasPrevFeet) {
+        const dlx = (this.rig.leftFootWorld.x - this.prevLeftFoot.x) * invDt;
+        const dlz = (this.rig.leftFootWorld.z - this.prevLeftFoot.z) * invDt;
+        const drx = (this.rig.rightFootWorld.x - this.prevRightFoot.x) * invDt;
+        const drz = (this.rig.rightFootWorld.z - this.prevRightFoot.z) * invDt;
+        // Blend true foot kinematic velocity (clamped against teleports) so the swinging shin carves a crisp wake!
+        if (Math.hypot(dlx, dlz) < 25) {
+          lvx = dlx * 0.72 + baseVx * 0.28;
+          lvz = dlz * 0.72 + baseVz * 0.28;
+        }
+        if (Math.hypot(drx, drz) < 25) {
+          rvx = drx * 0.72 + baseVx * 0.28;
+          rvz = drz * 0.72 + baseVz * 0.28;
+        }
+      }
       events.onLegMove(
         this.rig.leftFootWorld.x,
         this.rig.leftFootWorld.z,
+        lvx,
+        lvz,
         this.rig.rightFootWorld.x,
         this.rig.rightFootWorld.z,
-        this.moveSpeed,
-        vx,
-        vz
+        rvx,
+        rvz,
+        this.moveSpeed
       );
     }
+    this.prevLeftFoot.copy(this.rig.leftFootWorld);
+    this.prevRightFoot.copy(this.rig.rightFootWorld);
+    this.hasPrevFeet = true;
   }
 
   private resolveCollisions(wreckColliders: WreckCollider[]): void {

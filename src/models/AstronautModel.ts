@@ -15,19 +15,10 @@ export interface AstronautRig {
   restQuats: Record<string, THREE.Quaternion>;
   restHipsPos: THREE.Vector3;
 
-  // Dedicated high-detail First-Person EVA gloved hands & forearms
-  fpRoot: THREE.Group;
-  fpScene: THREE.Group;
-  fpBones: Record<string, THREE.Bone>;
-  fpRestQuats: Record<string, THREE.Quaternion>;
-  fpCarryAnchor: THREE.Group;
-  fpWelderTorchMeshes: THREE.Object3D[];
-  fpTorchTip: THREE.Object3D;
-
-  // Visibility lists so FP mode hides ONLY head/arms in main forward pass
-  // (full body stays 100% visible in shadows, planar reflections, and looking down!)
+  // Visibility list: in True First-Person mode we hide ONLY helmet/neck/backpack in main pass
+  // so the EXACT SAME real full-body arms, gloved hands, wrist chrono, torso & legs are used in both 1P and 3P!
   headMeshes: THREE.Object3D[];
-  bodyArmMeshes: THREE.Object3D[];
+  welderTorchMeshes: THREE.Object3D[];
 
   carryAnchor: THREE.Group;
   torchTip: THREE.Object3D;
@@ -130,34 +121,64 @@ function configureAstronautMaterials(
       const bakedMap = srcStd?.map ?? null;
       const bakedRough = srcStd?.roughnessMap ?? null;
 
-      if (name === 'SuitFabric' || name === 'GloveFabric') {
+      const hasVertexColors = Boolean(obj.geometry.getAttribute('color'));
+
+      if (name === 'SuitFabric' || name === 'SuitPanelDark' || name === 'GloveFabric') {
         const isGlove = name === 'GloveFabric';
-        const mat = new THREE.MeshStandardMaterial({
+        const isDarkPanel = name === 'SuitPanelDark';
+        const mat = new THREE.MeshPhysicalMaterial({
           name,
-          color: isGlove ? 0x9c9a94 : 0xa6a49e,
+          color: isGlove ? 0x2c3035 : isDarkPanel ? 0x454846 : 0xd6d0c3,
           map: bakedMap ?? textures.suitFabric.map,
           normalMap: bakedNormal ?? textures.suitFabric.normalMap,
-          normalScale: new THREE.Vector2(isGlove ? 1.65 : 1.35, isGlove ? 1.65 : 1.35),
+          normalScale: new THREE.Vector2(isGlove ? 2.0 : 2.35, isGlove ? 2.0 : 2.35),
           roughnessMap: bakedRough ?? textures.suitFabric.roughnessMap,
           aoMap: bakedAo,
           aoMapIntensity: bakedAo ? 1.0 : 0.0,
-          roughness: isGlove ? 0.88 : 0.92,
-          metalness: 0.02,
+          roughness: isGlove ? 0.90 : 1.0,
+          metalness: 0.0,
+          // Low dry envMapIntensity eliminates glossy plastic/vinyl IBL glare on woven canvas!
+          envMapIntensity: isGlove ? 0.42 : 0.24,
+          sheen: isGlove ? 0.22 : 0.34,
+          sheenRoughness: 0.92,
+          sheenColor: new THREE.Color(isGlove ? 0x4a5058 : isDarkPanel ? 0x626660 : 0xcfcac0),
+          vertexColors: hasVertexColors,
         });
         applyDynamicWetness(mat, wetnessUniforms, isFirstPerson);
         return mat;
       }
       if (name === 'SuitWetCalf') {
-        const mat = new THREE.MeshStandardMaterial({
+        const mat = new THREE.MeshPhysicalMaterial({
           name,
-          color: 0x7d8388,
+          color: 0xc2bcb0,
           map: bakedMap ?? textures.suitFabric.map,
           normalMap: bakedNormal ?? textures.suitFabric.normalMap,
-          normalScale: new THREE.Vector2(1.05, 1.05),
+          normalScale: new THREE.Vector2(2.2, 2.2),
           roughnessMap: bakedRough ?? textures.suitFabric.roughnessMap,
           aoMap: bakedAo,
-          roughness: 0.52,
-          metalness: 0.08,
+          roughness: 0.96,
+          metalness: 0.0,
+          envMapIntensity: 0.35,
+          sheen: 0.26,
+          sheenRoughness: 0.90,
+          sheenColor: new THREE.Color(0xb8b4aa),
+          vertexColors: hasVertexColors,
+        });
+        applyDynamicWetness(mat, wetnessUniforms, isFirstPerson);
+        return mat;
+      }
+      if (name === 'PackShell') {
+        const mat = new THREE.MeshStandardMaterial({
+          name,
+          color: 0xd8d3c8,
+          map: textures.compositeScuff.map,
+          normalMap: textures.compositeScuff.normalMap,
+          normalScale: new THREE.Vector2(0.80, 0.80),
+          roughnessMap: textures.compositeScuff.roughnessMap,
+          aoMap: bakedAo,
+          roughness: 0.72,
+          metalness: 0.12,
+          vertexColors: hasVertexColors,
         });
         applyDynamicWetness(mat, wetnessUniforms, isFirstPerson);
         return mat;
@@ -165,14 +186,15 @@ function configureAstronautMaterials(
       if (name === 'GloveSiliconeGrip') {
         const mat = new THREE.MeshStandardMaterial({
           name,
-          color: 0x262a2e,
+          color: 0x202428,
           map: bakedMap ?? textures.gloveGrip.map,
           normalMap: bakedNormal ?? textures.gloveGrip.normalMap,
-          normalScale: new THREE.Vector2(1.65, 1.65),
+          normalScale: new THREE.Vector2(1.75, 1.75),
           roughnessMap: bakedRough ?? textures.gloveGrip.roughnessMap,
           aoMap: bakedAo,
           roughness: 0.64,
           metalness: 0.06,
+          vertexColors: hasVertexColors,
         });
         applyDynamicWetness(mat, wetnessUniforms, isFirstPerson);
         return mat;
@@ -180,12 +202,14 @@ function configureAstronautMaterials(
       if (name === 'GloveTrim' || name === 'StrapWebbing') {
         const mat = new THREE.MeshStandardMaterial({
           name,
-          color: name === 'StrapWebbing' ? 0x35393e : 0x3b4046,
+          color: name === 'StrapWebbing' ? 0x272a2d : 0x303438,
           normalMap: bakedNormal ?? textures.suitCarbon.normalMap,
-          normalScale: new THREE.Vector2(0.45, 0.45),
+          normalScale: new THREE.Vector2(0.75, 0.75),
+          roughnessMap: textures.suitCarbon.roughnessMap,
           aoMap: bakedAo,
-          roughness: 0.78,
-          metalness: name === 'GloveTrim' ? 0.18 : 0.04,
+          roughness: name === 'StrapWebbing' ? 0.90 : 0.74,
+          metalness: name === 'GloveTrim' ? 0.16 : 0.03,
+          vertexColors: hasVertexColors,
         });
         applyDynamicWetness(mat, wetnessUniforms, isFirstPerson);
         return mat;
@@ -193,28 +217,40 @@ function configureAstronautMaterials(
       if (name === 'AnodizedMetal') {
         return new THREE.MeshStandardMaterial({
           name,
-          color: 0x707982,
+          color: 0x6c7278,
+          normalMap: textures.compositeScuff.normalMap,
+          normalScale: new THREE.Vector2(0.45, 0.45),
+          roughnessMap: textures.compositeScuff.roughnessMap,
           aoMap: bakedAo,
-          roughness: 0.28,
-          metalness: 0.90,
+          roughness: 0.36,
+          metalness: 0.86,
+          vertexColors: hasVertexColors,
         });
       }
       if (name === 'TitaniumDark') {
         return new THREE.MeshStandardMaterial({
           name,
-          color: 0x262b30,
+          color: 0x262a2e,
+          normalMap: textures.compositeScuff.normalMap,
+          normalScale: new THREE.Vector2(0.50, 0.50),
+          roughnessMap: textures.compositeScuff.roughnessMap,
           aoMap: bakedAo,
-          roughness: 0.40,
-          metalness: 0.72,
+          roughness: 0.48,
+          metalness: 0.70,
+          vertexColors: hasVertexColors,
         });
       }
       if (name === 'BootRubber') {
         const mat = new THREE.MeshStandardMaterial({
           name,
-          color: 0x1b1f23,
+          color: 0x1a1d20,
+          normalMap: textures.gloveGrip.normalMap,
+          normalScale: new THREE.Vector2(0.75, 0.75),
+          roughnessMap: textures.gloveGrip.roughnessMap,
           aoMap: bakedAo,
-          roughness: 0.34,
-          metalness: 0.12,
+          roughness: 0.54,
+          metalness: 0.08,
+          vertexColors: hasVertexColors,
         });
         applyDynamicWetness(mat, wetnessUniforms, isFirstPerson);
         return mat;
@@ -222,36 +258,42 @@ function configureAstronautMaterials(
       if (name === 'HelmetShell') {
         return new THREE.MeshPhysicalMaterial({
           name,
-          color: 0xc8ccd0,
+          color: 0xd6d1c6,
+          map: textures.compositeScuff.map,
+          normalMap: textures.compositeScuff.normalMap,
+          normalScale: new THREE.Vector2(0.42, 0.42),
+          roughnessMap: textures.compositeScuff.roughnessMap,
           aoMap: bakedAo,
-          roughness: 0.30,
-          metalness: 0.16,
-          clearcoat: 0.45,
-          clearcoatRoughness: 0.16,
+          roughness: 0.46,
+          metalness: 0.08,
+          clearcoat: 0.24,
+          clearcoatRoughness: 0.24,
+          vertexColors: hasVertexColors,
         });
       }
       if (name === 'HelmetVisor') {
         return new THREE.MeshPhysicalMaterial({
           name,
-          color: 0x161c22,
-          roughness: 0.035,
+          color: 0x121820,
+          roughness: 0.04,
           metalness: 0.78,
-          sheen: 0.42,
+          sheen: 0.35,
           sheenColor: new THREE.Color(0xc29e68),
           clearcoat: 1.0,
-          clearcoatRoughness: 0.025,
+          clearcoatRoughness: 0.03,
           ior: 1.54,
           reflectivity: 1.0,
-          envMapIntensity: 2.3,
+          envMapIntensity: 2.1,
         });
       }
       if (name === 'AccentOrange') {
         const mat = new THREE.MeshStandardMaterial({
           name,
-          color: 0xa24a2e,
+          color: 0x92452b,
           aoMap: bakedAo,
-          roughness: 0.74,
-          metalness: 0.06,
+          roughness: 0.80,
+          metalness: 0.04,
+          vertexColors: hasVertexColors,
         });
         applyDynamicWetness(mat, wetnessUniforms, isFirstPerson);
         return mat;
@@ -327,10 +369,8 @@ function collectBones(root: THREE.Object3D): {
 
 export async function loadAstronautAssets(textures: TextureLibrary): Promise<AstronautRig> {
   const loader = new GLTFLoader();
-  const [bodyGltf, fpGltf] = await Promise.all([
-    loader.loadAsync('/models/astronaut.glb'),
-    loader.loadAsync('/models/fp_hands.glb'),
-  ]);
+  // Unified True First-Person & Third-Person full-body rig (single astronaut.glb!)
+  const bodyGltf = await loader.loadAsync('/models/astronaut.glb');
 
   const wetnessUniforms: AstronautWetnessUniforms = {
     uTime: { value: 0 },
@@ -356,37 +396,30 @@ export async function loadAstronautAssets(textures: TextureLibrary): Promise<Ast
   const { bones, restQuats } = collectBones(bodyScene);
   const restHipsPos = bones.Hips ? bones.Hips.position.clone() : new THREE.Vector3(0, 0.96, 0);
 
-  // Separate head/helmet & arms so FP mode hides only them in the main forward camera pass
+  // In First-Person mode hide ONLY helmet, neck ring & rear PLSS pack so real arms, hands, torso & legs stay 100% unified!
   const headMeshes: THREE.Object3D[] = [];
-  const bodyArmMeshes: THREE.Object3D[] = [];
+  const welderTorchMeshes: THREE.Object3D[] = [];
+  let torchTipObj: THREE.Object3D | null = null;
+
   bodyScene.traverse((obj) => {
     if (!(obj instanceof THREE.Mesh)) return;
     if (
       obj.name.startsWith('Head_') ||
-      obj.name === 'Suit_NeckRing' ||
-      obj.name === 'Suit_Torso' ||
-      obj.name.startsWith('Suit_ChestDCM') ||
-      obj.name.startsWith('Suit_DCMDial') ||
-      obj.name.startsWith('Suit_DCMLED_') ||
-      obj.name.startsWith('Suit_Harness_') ||
-      obj.name.startsWith('Suit_Hose_') ||
+      obj.name.startsWith('Suit_Neck') ||
       obj.name.startsWith('Suit_PLSS') ||
-      obj.name.startsWith('Suit_O2Tank_') ||
-      obj.name === 'Suit_MissionPatch'
+      obj.name.startsWith('Suit_O2') ||
+      obj.name.startsWith('Suit_Harness_')
     ) {
       headMeshes.push(obj);
-    } else if (
-      obj.name.startsWith('Suit_Arm_') ||
-      obj.name.startsWith('Suit_Deltoid_') ||
-      obj.name.startsWith('Suit_ElbowPad_') ||
-      obj.name.startsWith('LeftGlove_') ||
-      obj.name.startsWith('RightGlove_') ||
-      obj.name.includes('LeftForeArm') ||
-      obj.name.includes('RightForeArm') ||
-      obj.name.includes('LeftHand') ||
-      obj.name.includes('RightHand')
+    }
+    if (
+      obj.name.startsWith('Body_Torch_') ||
+      obj.name.includes('TorchCopper') ||
+      obj.name.includes('TorchTip')
     ) {
-      bodyArmMeshes.push(obj);
+      obj.visible = false;
+      welderTorchMeshes.push(obj);
+      if (obj.name === 'Body_Torch_Tip' || obj.name.includes('TorchTip')) torchTipObj = obj;
     }
   });
 
@@ -402,66 +435,31 @@ export async function loadAstronautAssets(textures: TextureLibrary): Promise<Ast
     root.add(headLampLeft.target);
   }
 
-  // Carry & welding anchors on full body (3P view)
+  // Unified carry anchor on real Chest bone (identical in 1P & 3P!)
   const carryAnchor = new THREE.Group();
-  carryAnchor.position.set(0, 0.02, 0.44);
+  carryAnchor.position.set(0, 0.06, 0.44);
   if (bones.Chest) bones.Chest.add(carryAnchor);
   else root.add(carryAnchor);
 
+  // Unified welding torch tip anchor mounted directly on real RightHand!
   const torchTip = new THREE.Object3D();
-  torchTip.position.set(0, 0.12, 0.18);
-  if (bones.RightHand) bones.RightHand.add(torchTip);
-  else root.add(torchTip);
-
-  // --- Dedicated High-Detail First-Person EVA Hands ---
-  const fpRoot = new THREE.Group();
-  const fpScene = fpGltf.scene;
-  fpRoot.add(fpScene);
-  fpRoot.updateMatrixWorld(true);
-  configureAstronautMaterials(fpScene, textures, wetnessUniforms, true);
-
-  const { bones: fpBones, restQuats: fpRestQuats } = collectBones(fpScene);
-
-  // Identify plasma torch meshes so they toggle smoothly during welding
-  const fpWelderTorchMeshes: THREE.Object3D[] = [];
-  let fpTorchTipObj: THREE.Object3D | null = null;
-  fpScene.traverse((obj) => {
-    if (
-      obj.name.startsWith('FP_Torch_') ||
-      obj.name.includes('TorchCopper') ||
-      obj.name.includes('TorchTip')
-    ) {
-      obj.visible = false;
-      fpWelderTorchMeshes.push(obj);
-      if (obj.name === 'FP_Torch_Tip' || obj.name.includes('TorchTip')) fpTorchTipObj = obj;
-    }
-  });
-
-  const fpTorchTip = new THREE.Object3D();
-  if (fpTorchTipObj) {
+  if (torchTipObj) {
     const wp = new THREE.Vector3();
-    (fpTorchTipObj as THREE.Object3D).getWorldPosition(wp);
-    if (fpBones.RightHand) {
-      fpBones.RightHand.worldToLocal(wp);
-      fpTorchTip.position.copy(wp);
-      fpBones.RightHand.add(fpTorchTip);
+    (torchTipObj as THREE.Object3D).getWorldPosition(wp);
+    if (bones.RightHand) {
+      bones.RightHand.worldToLocal(wp);
+      torchTip.position.copy(wp);
+      bones.RightHand.add(torchTip);
     } else {
-      fpTorchTip.position.copy(wp);
-      fpRoot.add(fpTorchTip);
+      torchTip.position.copy(wp);
+      root.add(torchTip);
     }
-  } else if (fpBones.RightHand) {
-    fpTorchTip.position.set(0, 0.28, 0.02);
-    fpBones.RightHand.add(fpTorchTip);
+  } else if (bones.RightHand) {
+    torchTip.position.set(0, 0.26, 0.02);
+    bones.RightHand.add(torchTip);
+  } else {
+    root.add(torchTip);
   }
-
-  const fpCarryAnchor = new THREE.Group();
-  fpCarryAnchor.position.set(0, -0.23, -0.50);
-  fpRoot.add(fpCarryAnchor);
-
-  // Subtle close-range cool rim fill (avoid washing out woven Nomex fabric highlights!)
-  const fpHandFill = new THREE.PointLight(0xdcebf7, 0.18, 1.4, 2);
-  fpHandFill.position.set(0.08, 0.22, -0.10);
-  fpRoot.add(fpHandFill);
 
   return {
     root,
@@ -469,15 +467,8 @@ export async function loadAstronautAssets(textures: TextureLibrary): Promise<Ast
     bones,
     restQuats,
     restHipsPos,
-    fpRoot,
-    fpScene,
-    fpBones,
-    fpRestQuats,
-    fpCarryAnchor,
-    fpWelderTorchMeshes,
-    fpTorchTip,
     headMeshes,
-    bodyArmMeshes,
+    welderTorchMeshes,
     carryAnchor,
     torchTip,
     headLampLeft,

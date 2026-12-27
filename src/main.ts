@@ -19,6 +19,7 @@ import {
   RANGER_YAW,
 } from './types';
 import { createTextureLibrary } from './utils/textures';
+import { WorldWetnessUniforms } from './utils/wetness';
 import { SkyGargantua, SKY_HORIZON_COLOR, GARGANTUA_DIR } from './world/SkyGargantua';
 import { WaterSimulation } from './world/WaterSimulation';
 import { ShallowOcean } from './world/ShallowOcean';
@@ -26,7 +27,12 @@ import { MegaWave } from './world/MegaWave';
 import { DebrisField } from './world/DebrisField';
 import { RangerModel } from './models/RangerModel';
 import { loadAstronautAssets, AstronautRig } from './models/AstronautModel';
-import { buildSalvagePartMesh, createWorldSalvageObjects, WorldSalvageObject } from './models/SalvagePartModels';
+import {
+  buildSalvagePartMesh,
+  createWorldSalvageObjects,
+  loadSalvageTemplates,
+  WorldSalvageObject,
+} from './models/SalvagePartModels';
 import { ParticleSystem } from './systems/ParticleSystem';
 import { WaterSplashSystem } from './systems/WaterSplashSystem';
 import { AstronautController } from './systems/AstronautController';
@@ -200,7 +206,15 @@ class GameApp {
   private readonly reflectionCamera: THREE.PerspectiveCamera;
   private reflectionTarget: THREE.WebGLRenderTarget;
   private refractionTarget: THREE.WebGLRenderTarget;
-  private readonly waterClipPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0.04);
+  private readonly waterClipPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0.0);
+  private readonly underwaterClipPlane = new THREE.Plane(new THREE.Vector3(0, -1, 0), 0.06);
+  private readonly reflBiasMatrix = new THREE.Matrix4().set(
+    0.5, 0.0, 0.0, 0.5,
+    0.0, 0.5, 0.0, 0.5,
+    0.0, 0.0, 0.5, 0.5,
+    0.0, 0.0, 0.0, 1.0
+  );
+  private readonly reflMatrixTmp = new THREE.Matrix4();
   private readonly composer: EffectComposer;
   private readonly gtaoPass: GTAOPass;
   private readonly bloomPass: UnrealBloomPass;
@@ -210,12 +224,17 @@ class GameApp {
   private readonly fillLight: THREE.DirectionalLight;
 
   private readonly textures;
+  private readonly worldWetness: WorldWetnessUniforms = {
+    uTime: { value: 0 },
+    uWaterLevel: { value: 0.03 },
+    uSplashHeight: { value: 0.0 },
+  };
   private readonly sky: SkyGargantua;
   private readonly waterSim: WaterSimulation;
   private readonly ocean: ShallowOcean;
   private readonly wave: MegaWave;
-  private readonly debris: DebrisField;
-  private readonly ranger: RangerModel;
+  private debris!: DebrisField;
+  private ranger!: RangerModel;
   private astronautRig!: AstronautRig;
   private astronautCtrl!: AstronautController;
   private readonly cameraCtrl: CameraController;
@@ -223,9 +242,8 @@ class GameApp {
   private readonly gameplayHooks: GameplayEventHooks;
   private readonly particles: ParticleSystem;
   private readonly waterSplashes: WaterSplashSystem;
-  private readonly salvageObjects: WorldSalvageObject[];
+  private salvageObjects: WorldSalvageObject[] = [];
   private readonly carriedMeshes = new Map<PartId, THREE.Group>();
-  private readonly fpCarriedMeshes = new Map<PartId, THREE.Group>();
   private readonly audio = new AudioEngine();
   private readonly hud: HUD;
   private ready = false;
@@ -291,17 +309,17 @@ class GameApp {
     this.cameraCtrl = new CameraController(this.camera);
     this.scene.add(this.camera);
 
-    // Real-time planar reflection (0.38x res) & depth-based underwater refraction (0.42x res) targets!
-    const rw = Math.max(1, Math.floor(window.innerWidth * 0.38));
-    const rh = Math.max(1, Math.floor(window.innerHeight * 0.38));
+    // Real-time planar reflection (0.55x res) & underwater-clipped refraction (0.60x res) targets!
+    const rw = Math.max(1, Math.floor(window.innerWidth * 0.55));
+    const rh = Math.max(1, Math.floor(window.innerHeight * 0.55));
     this.reflectionTarget = new THREE.WebGLRenderTarget(rw, rh, {
       minFilter: THREE.LinearFilter,
       magFilter: THREE.LinearFilter,
       format: THREE.RGBAFormat,
       depthBuffer: true,
     });
-    const fw = Math.max(1, Math.floor(window.innerWidth * 0.42));
-    const fh = Math.max(1, Math.floor(window.innerHeight * 0.42));
+    const fw = Math.max(1, Math.floor(window.innerWidth * 0.60));
+    const fh = Math.max(1, Math.floor(window.innerHeight * 0.60));
     const depthTex = new THREE.DepthTexture(fw, fh);
     depthTex.format = THREE.DepthFormat;
     depthTex.type = THREE.UnsignedIntType;
@@ -364,25 +382,9 @@ class GameApp {
     this.wave = new MegaWave();
     this.scene.add(this.wave.group);
 
-    this.debris = new DebrisField(this.textures);
-    this.scene.add(this.debris.group);
-
-    // Rasterize Ranger landing pads, boarding ramp & hero wreckage into solid fluid obstacle mask!
-    this.waterSim.setObstacles(RANGER_POS, RANGER_YAW, this.debris.colliders);
-
-    // Hero Ranger Spacecraft
-    this.ranger = new RangerModel(this.textures);
-    this.scene.add(this.ranger.root);
-
-    // 3D liquid tearing splash crowns + ballistic droplets
+    // Photorealistic ballistic water droplets & fine spray mist (zero flat cardboard sheets!)
     this.waterSplashes = new WaterSplashSystem(SKY_HORIZON_COLOR, GARGANTUA_DIR);
     this.scene.add(this.waterSplashes.group);
-
-    // 5 Scattered Salvage Modules
-    this.salvageObjects = createWorldSalvageObjects(this.textures);
-    for (const s of this.salvageObjects) {
-      this.scene.add(s.group);
-    }
 
     // Particles (HDR arc-welding sparks + wreckage smoke + launch mist)
     this.particles = new ParticleSystem(this.textures);
@@ -416,6 +418,36 @@ class GameApp {
     });
     this.gtaoPass.output = GTAOPass.OUTPUT.Default;
     this.gtaoPass.blendIntensity = 0.52;
+    // Exclude custom vertex-shader & transparent VFX meshes from GTAO's overrideMaterial G-Buffer pass!
+    // Otherwise Three.js renders MegaWave's raw un-displaced 18km x 350m quad at z=0, sky dome,
+    // and instanced splash/mist quads into GTAO depth/normals, creating a giant dark slab across the screen.
+    const origGtaoRender = this.gtaoPass.render.bind(this.gtaoPass);
+    this.gtaoPass.render = (renderer, writeBuffer, readBuffer, deltaTime, maskActive) => {
+      const hidden: THREE.Object3D[] = [];
+      const hideIfVisible = (obj: THREE.Object3D | undefined) => {
+        if (obj && obj.visible) {
+          obj.visible = false;
+          hidden.push(obj);
+        }
+      };
+      hideIfVisible(this.sky.mesh);
+      hideIfVisible(this.wave.group);
+      hideIfVisible(this.waterSplashes.group);
+      hideIfVisible(this.particles.group);
+      if (this.ranger) {
+        for (const pm of this.ranger.plumeMeshes) hideIfVisible(pm);
+        for (const fc of this.ranger.floodCones) hideIfVisible(fc);
+      }
+      for (const s of this.salvageObjects) {
+        hideIfVisible(s.flareSprite);
+        hideIfVisible(s.beaconBeam);
+      }
+      try {
+        origGtaoRender(renderer, writeBuffer, readBuffer, deltaTime, maskActive);
+      } finally {
+        for (const obj of hidden) obj.visible = true;
+      }
+    };
     this.composer.addPass(this.gtaoPass);
 
     this.bloomPass = new UnrealBloomPass(
@@ -494,16 +526,14 @@ class GameApp {
       onPerfectWeld: () => {
         this.audio.playPerfectWeld();
         const tipPos = new THREE.Vector3();
-        const tipObj = this.cameraCtrl.firstPerson ? this.astronautRig.fpTorchTip : this.astronautRig.torchTip;
-        tipObj.getWorldPosition(tipPos);
+        this.astronautRig.torchTip.getWorldPosition(tipPos);
         this.particles.spawnSparks(tipPos, 40, true);
         this.cameraCtrl.addShake(0.16);
       },
       onWeldMiss: () => {
         this.audio.playWeldSputter();
         const tipPos = new THREE.Vector3();
-        const tipObj = this.cameraCtrl.firstPerson ? this.astronautRig.fpTorchTip : this.astronautRig.torchTip;
-        tipObj.getWorldPosition(tipPos);
+        this.astronautRig.torchTip.getWorldPosition(tipPos);
         this.particles.spawnSparks(tipPos, 6, false);
       },
       onIgniterOverheat: () => {
@@ -541,10 +571,30 @@ class GameApp {
   }
 
   private async initAstronautAndStart(): Promise<void> {
-    this.astronautRig = await loadAstronautAssets(this.textures);
+    // Load all Blender 5.3 sculpted GLB assets concurrently (astronaut, FP hands, salvage modules, debris, Ranger)!
+    await loadSalvageTemplates(this.textures, this.worldWetness);
+
+    const [astronautRig, ranger, debris] = await Promise.all([
+      loadAstronautAssets(this.textures),
+      RangerModel.load(this.textures, this.worldWetness),
+      DebrisField.load(this.textures, this.worldWetness),
+    ]);
+
+    this.astronautRig = astronautRig;
+    this.ranger = ranger;
+    this.debris = debris;
+
+    this.scene.add(this.debris.group);
+    this.waterSim.setObstacles(RANGER_POS, RANGER_YAW, this.debris.colliders);
+    this.scene.add(this.ranger.root);
+
+    // 5 Scattered Salvage Modules (using sculpted Blender templates!)
+    this.salvageObjects = createWorldSalvageObjects(this.textures);
+    for (const s of this.salvageObjects) {
+      this.scene.add(s.group);
+    }
+
     this.scene.add(this.astronautRig.root);
-    this.camera.add(this.astronautRig.fpRoot);
-    this.astronautRig.fpRoot.visible = false;
     this.astronautCtrl = new AstronautController(this.astronautRig);
 
     for (const def of PART_DEFINITIONS) {
@@ -553,12 +603,6 @@ class GameApp {
       m.visible = false;
       this.astronautRig.carryAnchor.add(m);
       this.carriedMeshes.set(def.id, m);
-
-      const fm = buildSalvagePartMesh(def.id, this.textures);
-      fm.scale.setScalar(0.38);
-      fm.visible = false;
-      this.astronautRig.fpCarryAnchor.add(fm);
-      this.fpCarriedMeshes.set(def.id, fm);
     }
 
     this.installDebugBridge();
@@ -623,7 +667,6 @@ class GameApp {
     this.cameraCtrl.pitch = 0.06;
     this.cameraCtrl.clearOverride();
     this.astronautRig.root.visible = true;
-    this.astronautRig.fpRoot.visible = false;
 
     for (const s of this.salvageObjects) {
       s.installed = false;
@@ -633,7 +676,6 @@ class GameApp {
       this.ranger.setBayInstalled(s.def.id, false);
     }
     for (const m of this.carriedMeshes.values()) m.visible = false;
-    for (const m of this.fpCarriedMeshes.values()) m.visible = false;
     this.particles.clear();
     this.waterSplashes.clear();
     this.visorWetness = 0.42;
@@ -654,8 +696,6 @@ class GameApp {
     if (this.carriedPartId) {
       const oldM = this.carriedMeshes.get(this.carriedPartId);
       if (oldM) oldM.visible = false;
-      const oldFM = this.fpCarriedMeshes.get(this.carriedPartId);
-      if (oldFM) oldFM.visible = false;
       const oldObj = this.salvageObjects.find((s) => s.def.id === this.carriedPartId);
       if (oldObj && !oldObj.installed) {
         oldObj.carried = false;
@@ -666,8 +706,6 @@ class GameApp {
     if (id) {
       const m = this.carriedMeshes.get(id);
       if (m) m.visible = true;
-      const fm = this.fpCarriedMeshes.get(id);
-      if (fm) fm.visible = true;
       const obj = this.salvageObjects.find((s) => s.def.id === id);
       if (obj) {
         obj.carried = true;
@@ -728,8 +766,8 @@ class GameApp {
       this.camera.updateProjectionMatrix();
       this.reflectionCamera.aspect = this.camera.aspect;
       this.reflectionCamera.updateProjectionMatrix();
-      this.reflectionTarget.setSize(Math.max(1, Math.floor(w * 0.38)), Math.max(1, Math.floor(h * 0.38)));
-      this.refractionTarget.setSize(Math.max(1, Math.floor(w * 0.42)), Math.max(1, Math.floor(h * 0.42)));
+      this.reflectionTarget.setSize(Math.max(1, Math.floor(w * 0.55)), Math.max(1, Math.floor(h * 0.55)));
+      this.refractionTarget.setSize(Math.max(1, Math.floor(w * 0.60)), Math.max(1, Math.floor(h * 0.60)));
       this.renderer.setSize(w, h);
       this.composer.setSize(w, h);
       this.bloomPass.resolution.set(Math.floor(w * 0.5), Math.floor(h * 0.5));
@@ -897,7 +935,6 @@ class GameApp {
     this.phase = 'launching';
     this.launchTime = 0;
     this.astronautRig.root.visible = false;
-    this.astronautRig.fpRoot.visible = false;
     this.audio.playLaunchIgnition();
     this.subtitleText = 'CASE: Main aerospikes firing. Hold on — climbing out of gravity well!';
     this.subtitleTimer = 8;
@@ -986,10 +1023,9 @@ class GameApp {
           const weldRate = relayInstalled ? 1.22 : 1.0;
           this.repairHoldTime += dt * weldRate;
 
-          // Emit sizzling arc-welding sparks + light right at torch tip (FP or 3P anchor)!
+          // Emit sizzling arc-welding sparks + light right at unified RightHand torch tip!
           const tipPos = new THREE.Vector3();
-          const tipObj = this.cameraCtrl.firstPerson ? this.astronautRig.fpTorchTip : this.astronautRig.torchTip;
-          tipObj.getWorldPosition(tipPos);
+          this.astronautRig.torchTip.getWorldPosition(tipPos);
           this.particles.spawnSparks(tipPos, 5, true);
 
           promptText = `WELDING ${def.shortName}... ${Math.min(100, Math.round((this.repairHoldTime / this.repairDuration) * 100))}%`;
@@ -1029,8 +1065,7 @@ class GameApp {
             this.astronautCtrl.isRepairing = true;
             this.director.cutHoldProgress += dt / 1.05;
             const tipPos = new THREE.Vector3();
-            const tipObj = this.cameraCtrl.firstPerson ? this.astronautRig.fpTorchTip : this.astronautRig.torchTip;
-            tipObj.getWorldPosition(tipPos);
+            this.astronautRig.torchTip.getWorldPosition(tipPos);
             this.particles.spawnSparks(tipPos, 5, true);
             promptText = `CUTTING HULL CLAMP... ${Math.min(100, Math.round(this.director.cutHoldProgress * 100))}%`;
             promptSub = best.def.name;
@@ -1229,11 +1264,22 @@ class GameApp {
           if (spd > 5.5) this.suitSurgeWetness = Math.min(1, this.suitSurgeWetness + 0.06);
           this.audio.playFootstep(spd);
         },
-        onLegMove: (lx, lz, rx, rz, spd, vx, vz) => {
-          const wFoam = Math.min(0.55, spd * 0.078);
-          const wakeStrength = Math.min(0.14, 0.032 + spd * 0.014);
-          this.waterSim.addDirectionalWake(lx, lz, vx, vz, 0.42, wakeStrength, wFoam);
-          this.waterSim.addDirectionalWake(rx, rz, vx, vz, 0.42, wakeStrength, wFoam);
+        onLegMove: (lx, lz, lvx, lvz, rx, rz, rvx, rvz, spd) => {
+          const lSpd = Math.hypot(lvx, lvz);
+          const rSpd = Math.hypot(rvx, rvz);
+          const lFoam = Math.min(0.28, lSpd * 0.036);
+          const rFoam = Math.min(0.28, rSpd * 0.036);
+          const lStr = Math.min(0.15, 0.024 + lSpd * 0.016);
+          const rStr = Math.min(0.15, 0.024 + rSpd * 0.016);
+          if (lSpd > 0.35) {
+            this.waterSim.addDirectionalWake(lx, lz, lvx, lvz, 0.42, lStr, lFoam);
+            this.waterSplashes.spawnShinSpray(lx, lz, lvx, lvz, lSpd);
+          }
+          if (rSpd > 0.35) {
+            this.waterSim.addDirectionalWake(rx, rz, rvx, rvz, 0.42, rStr, rFoam);
+            this.waterSplashes.spawnShinSpray(rx, rz, rvx, rvz, rSpd);
+          }
+          void spd;
         },
       },
       this.phase === 'playing',
@@ -1294,11 +1340,14 @@ class GameApp {
     this.astronautRig.wetnessUniforms.uTime.value = this.elapsedTime;
     this.astronautRig.wetnessUniforms.uWaterLevel.value = 0.04 + localSurgeH;
     this.astronautRig.wetnessUniforms.uSurgeWetness.value = this.suitSurgeWetness;
+    this.worldWetness.uTime.value = this.elapsedTime;
+    this.worldWetness.uWaterLevel.value = 0.03 + localSurgeH * 0.5;
+    this.worldWetness.uSplashHeight.value = Math.max(0, drawDown * 0.14 + (this.director.surgeStrength * 0.35));
 
     // Update GPU water simulation centered on player
     this.waterSim.update(this.renderer, this.astronautCtrl.position.x, this.astronautCtrl.position.z, dt);
 
-    // Camera update (coupled with 1.3G wading head-bob, sway & Mag-Lock crouch!)
+    // Camera update (True First-Person eye position synced with real body crouch/brace/weld!)
     this.cameraCtrl.update(
       dt,
       this.elapsedTime,
@@ -1311,15 +1360,16 @@ class GameApp {
       launchProgress,
       this.astronautCtrl.moveSpeed,
       this.astronautCtrl.gaitPhase,
-      this.astronautCtrl.isBracing
+      this.astronautCtrl.isBracing,
+      this.astronautCtrl.isRepairing
     );
 
-    // Ensure full-body astronaut & head stay 100% VISIBLE during planar reflection, refraction, & camera overrides!
+    // Full-body astronaut & helmet stay 100% VISIBLE during planar reflection & 3P mode!
     const inFP = this.cameraCtrl.firstPerson && this.phase === 'playing' && !this.cameraCtrl.hasOverride();
-    this.astronautRig.fpRoot.visible = false;
     for (const m of this.astronautRig.headMeshes) m.visible = true;
-    for (const m of this.astronautRig.bodyArmMeshes) m.visible = true;
-    for (const m of this.carriedMeshes.values()) m.visible = this.carriedPartId !== null && m === this.carriedMeshes.get(this.carriedPartId);
+    for (const m of this.carriedMeshes.values()) {
+      m.visible = this.carriedPartId !== null && !this.astronautCtrl.isRepairing && m === this.carriedMeshes.get(this.carriedPartId);
+    }
 
     this.sky.update(this.elapsedTime, waveShadow, this.camera.position);
     this.ocean.update(
@@ -1342,7 +1392,10 @@ class GameApp {
       }
     );
 
-    // --- PASS A: SYNCHRONOUS REAL-TIME PLANAR REFLECTION (every frame, zero 1-frame camera lag!) ---
+    // Ensure camera matrixWorld is strictly current BEFORE planar reflection & refraction!
+    this.camera.updateMatrixWorld(true);
+
+    // --- PASS A: SYNCHRONOUS REAL-TIME PLANAR REFLECTION (exact matrix projection, zero waterline clipping!) ---
     this.frameIndex++;
     const oldTarget = this.renderer.getRenderTarget();
     const oldShadowAuto = this.renderer.shadowMap.autoUpdate;
@@ -1355,7 +1408,7 @@ class GameApp {
     this.waterSplashes.group.visible = false;
     this.renderer.shadowMap.autoUpdate = false;
 
-    // Mirror camera cleanly across y = 0 water plane
+    // Mirror camera cleanly across y = 0 water plane (preserving exact frustum & mirrored roll!)
     this.reflectionCamera.fov = this.camera.fov;
     this.reflectionCamera.aspect = this.camera.aspect;
     this.reflectionCamera.near = this.camera.near;
@@ -1363,32 +1416,44 @@ class GameApp {
     this.reflectionCamera.position.set(this.camera.position.x, -this.camera.position.y, this.camera.position.z);
     const lookDir = new THREE.Vector3(0, 0, -1).applyQuaternion(this.camera.quaternion);
     lookDir.y = -lookDir.y;
+    const rightDir = new THREE.Vector3(1, 0, 0).applyQuaternion(this.camera.quaternion);
+    rightDir.y = -rightDir.y;
+    const reflUp = new THREE.Vector3().crossVectors(rightDir, lookDir).normalize();
     const targetRefl = this.reflectionCamera.position.clone().add(lookDir);
-    this.reflectionCamera.up.set(0, 1, 0);
+    this.reflectionCamera.up.copy(reflUp);
     this.reflectionCamera.lookAt(targetRefl);
     this.reflectionCamera.updateProjectionMatrix();
     this.reflectionCamera.updateMatrixWorld(true);
 
-    // Keep sky dome centered on mirrored camera for accurate zenith/cloud reflection
+    // Exact reflection texture matrix mapping world (x, 0, z) -> reflectionTarget UV [0..1]
+    this.reflMatrixTmp.multiplyMatrices(
+      this.reflectionCamera.projectionMatrix,
+      this.reflectionCamera.matrixWorldInverse
+    );
+    this.ocean.uniforms.uReflMatrix.value.multiplyMatrices(this.reflBiasMatrix, this.reflMatrixTmp);
+
+    // Keep sky dome centered on mirrored camera & strictly clip y < 0 (including custom MegaWave shader!)
     this.sky.mesh.position.copy(this.reflectionCamera.position);
+    this.wave.uniforms.uClipWater.value = 1.0;
     this.renderer.clippingPlanes = [this.waterClipPlane];
     this.renderer.setRenderTarget(this.reflectionTarget);
     this.renderer.clear();
     this.renderer.render(this.scene, this.reflectionCamera);
-    this.renderer.clippingPlanes = [];
+    this.wave.uniforms.uClipWater.value = 0.0;
 
-    // --- PASS B: SYNCHRONOUS DEPTH-BASED UNDERWATER REFRACTION (hide head/torso in FP so helmet never ghosts!) ---
+    // --- PASS B: UNDERWATER-CLIPPED DEPTH REFRACTION (strictly clips y > 0.06 -> ZERO above-water bleed!) ---
     this.sky.mesh.position.copy(this.camera.position);
     this.ocean.seabed.visible = true;
     if (inFP) {
       for (const m of this.astronautRig.headMeshes) m.visible = false;
-      for (const m of this.astronautRig.bodyArmMeshes) m.visible = false;
     }
+    this.renderer.clippingPlanes = [this.underwaterClipPlane];
     this.renderer.setRenderTarget(this.refractionTarget);
     this.renderer.clear();
     this.renderer.render(this.scene, this.camera);
+    this.renderer.clippingPlanes = [];
 
-    // Restore main render state & configure FP camera visibility
+    // Restore main render state — True First-Person hides ONLY helmet/neck/PLSS, keeping the EXACT SAME real arms & hands!
     this.renderer.setRenderTarget(oldTarget);
     this.ocean.waterMesh.visible = true;
     this.particles.group.visible = prevParticlesVis;
@@ -1396,17 +1461,7 @@ class GameApp {
     this.renderer.shadowMap.autoUpdate = oldShadowAuto;
 
     if (inFP) {
-      this.astronautRig.fpRoot.visible = true;
       for (const m of this.astronautRig.headMeshes) m.visible = false;
-      for (const m of this.astronautRig.bodyArmMeshes) m.visible = false;
-      for (const m of this.carriedMeshes.values()) m.visible = false;
-      // Hide carried module in FP while actively welding so torch + plasma arc fill hero frame!
-      if (this.astronautCtrl.isRepairing) {
-        for (const m of this.fpCarriedMeshes.values()) m.visible = false;
-      } else if (this.carriedPartId) {
-        const fm = this.fpCarriedMeshes.get(this.carriedPartId);
-        if (fm) fm.visible = true;
-      }
     }
 
     // Post-grade & optical EVA helmet visor update
@@ -1518,11 +1573,9 @@ class GameApp {
           this.forceDebugRepair = opts.repairing;
           this.astronautCtrl.isRepairing = opts.repairing;
           if (opts.repairing) {
-            this.camera.updateMatrixWorld(true);
-            this.astronautRig.fpRoot.updateMatrixWorld(true);
+            this.astronautRig.root.updateMatrixWorld(true);
             const tip = new THREE.Vector3();
-            const tipObj = this.cameraCtrl.firstPerson ? this.astronautRig.fpTorchTip : this.astronautRig.torchTip;
-            tipObj.getWorldPosition(tip);
+            this.astronautRig.torchTip.getWorldPosition(tip);
             this.particles.spawnSparks(tip, 36, true);
           }
         }
@@ -1570,7 +1623,6 @@ class GameApp {
         this.phase = 'launching';
         this.launchTime = seconds;
         this.astronautRig.root.visible = false;
-        this.astronautRig.fpRoot.visible = false;
         this.ranger.update(this.elapsedTime, 5, Math.min(1, seconds / 6.5));
         this.particles.spawnLaunchSteam(this.ranger.exhaustWorldPos, 1.5);
         this.waterSplashes.spawnLaunchSplashRing(this.ranger.exhaustWorldPos, 1.6);

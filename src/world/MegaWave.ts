@@ -85,8 +85,9 @@ vec3 evalWave(vec2 g) {
   } else {
     float b = (s - 0.80) / 0.20;
     float crestR = 260.0 - uCurl * 62.0;
-    y = mix(localH, -18.0, pow(b, 0.52));
-    rOffset = crestR + b * 680.0;
+    // Drop steeply behind crest so back-slope NEVER pokes up behind ridge dips as a straight line!
+    y = mix(localH, -24.0, pow(b, 0.34));
+    rOffset = crestR + b * 420.0;
   }
 
   // Subtle organic rolling swells
@@ -131,6 +132,7 @@ uniform float uCurl;
 uniform float uWaveShadow;
 uniform float uProgress;
 uniform float uFogDensity;
+uniform float uClipWater;
 uniform vec3 uHorizonColor;
 uniform vec3 uGargantuaDir;
 
@@ -143,74 +145,76 @@ varying float vArcAngle;
 ${GLSL_NOISE}
 
 void main() {
+  // Strictly clip submerged wave skirt during planar reflection pass so reflection never clips!
+  if (uClipWater > 0.5 && vWorldPos.y < 0.0) discard;
+
   vec3 N = normalize(vNormal);
   vec3 V = normalize(cameraPosition - vWorldPos);
   float dist = length(cameraPosition - vWorldPos);
 
-  // Balanced isotropic turbulent wave coords mixing rolling horizontal swell bands + downward chutes (NO shower curtain!)
-  float arcX = vArcAngle * 22.0;
-  float climbY = vWorldPos.y * 0.0115 - uTime * (0.10 + uProgress * 0.16);
+  // Multi-scale turbulent oceanic mass: sweeping horizontal swell ribs + cascading vertical chutes + fine wet facets
+  float arcX = vArcAngle * 26.0;
+  float climbY = vWorldPos.y * 0.0135 - uTime * (0.12 + uProgress * 0.18);
 
-  float warp = wGnoise(vec2(arcX * 0.55, climbY * 0.58));
-  float swellHoriz = wFbm2(vec2(arcX * 0.45 + warp * 0.40, climbY * 2.40));
-  float chuteRidge = wRidged3(vec2(arcX * 1.15 + warp * 0.48, climbY * 0.92));
-  float fineRidge  = wRidged3(vec2(arcX * 2.65 - swellHoriz * 0.42, climbY * 1.85 - uTime * 0.08));
-  float micro      = wGnoise(vec2(arcX * 7.5, climbY * 6.5 - uTime * 0.20));
+  float warp = wGnoise(vec2(arcX * 0.52, climbY * 0.52));
+  float swellHoriz = wFbm2(vec2(arcX * 0.42 + warp * 0.45, climbY * 2.65));
+  float chuteRidge = wRidged3(vec2(arcX * 1.35 + warp * 0.52, climbY * 0.88));
+  float fineRidge  = wRidged3(vec2(arcX * 3.10 - swellHoriz * 0.48, climbY * 2.10 - uTime * 0.10));
+  float micro      = wGnoise(vec2(arcX * 9.2, climbY * 7.8 - uTime * 0.24));
 
-  // Two-scale analytic normal perturbation for crisp wet liquid facets & chutes
-  float eL = 0.055;
-  float eF = 0.025;
-  float nLx = (wFbm2(vec2((arcX + eL) * 0.45 + warp * 0.40, climbY * 2.40)) - swellHoriz) * 3.2;
-  float nLy = (wFbm2(vec2(arcX * 0.45 + warp * 0.40, (climbY + eL) * 2.40)) - swellHoriz) * 2.8;
-  float nFx = (wRidged3(vec2((arcX + eF) * 1.15 + warp * 0.48, climbY * 0.92)) - chuteRidge) * 2.4;
-  float nFy = (wRidged3(vec2(arcX * 1.15 + warp * 0.48, (climbY + eF) * 0.92)) - chuteRidge) * 1.8;
-  N = normalize(N + vec3((nLx + nFx) * 0.82, (nLy + nFy) * 0.65, 0.0));
+  // Stronger multi-scale normal perturbation for genuinely liquid sculpted wave volume (NOT flat grey fog!)
+  float eL = 0.048;
+  float eF = 0.022;
+  float nLx = (wFbm2(vec2((arcX + eL) * 0.42 + warp * 0.45, climbY * 2.65)) - swellHoriz) * 4.4;
+  float nLy = (wFbm2(vec2(arcX * 0.42 + warp * 0.45, (climbY + eL) * 2.65)) - swellHoriz) * 3.8;
+  float nFx = (wRidged3(vec2((arcX + eF) * 1.35 + warp * 0.52, climbY * 0.88)) - chuteRidge) * 3.6;
+  float nFy = (wRidged3(vec2(arcX * 1.35 + warp * 0.52, (climbY + eF) * 0.88)) - chuteRidge) * 2.6;
+  N = normalize(N + vec3((nLx + nFx) * 0.95, (nLy + nFy) * 0.78, 0.0));
 
-  // Deep brooding obsidian-blue -> cold deep slate-petrol -> backlit crest palette
-  vec3 abyssCol  = vec3(0.005, 0.011, 0.019);
-  vec3 midCol    = vec3(0.018, 0.036, 0.050);
-  vec3 crestCol  = vec3(0.042, 0.070, 0.088);
+  // Deep brooding oceanic blue-black -> cold storm petrol -> backlit translucent emerald-slate crest
+  vec3 abyssCol  = vec3(0.004, 0.012, 0.022);
+  vec3 midCol    = vec3(0.016, 0.038, 0.056);
+  vec3 crestCol  = vec3(0.044, 0.088, 0.112);
 
-  vec3 col = mix(abyssCol, midCol, smoothstep(0.0, 0.64, vFaceFrac));
-  col = mix(col, crestCol, smoothstep(0.56, 0.96, vFaceFrac) * (0.35 + 0.65 * chuteRidge));
+  vec3 col = mix(abyssCol, midCol, smoothstep(0.0, 0.62, vFaceFrac));
+  col = mix(col, crestCol, smoothstep(0.52, 0.96, vFaceFrac) * (0.30 + 0.70 * chuteRidge));
 
-  // Rolling horizontal + turbulent ridge contrast
-  float flowTone = mix(0.68, 1.34, swellHoriz * 0.36 + chuteRidge * 0.40 + fineRidge * 0.24);
+  // High-contrast rolling liquid ridges & shadow troughs
+  float flowTone = mix(0.56, 1.48, swellHoriz * 0.34 + chuteRidge * 0.42 + fineRidge * 0.24);
   col *= flowTone;
 
-  float diff = clamp(dot(N, normalize(vec3(0.25, 0.72, 0.64))), 0.20, 1.0);
-  col *= mix(0.62, 1.34, diff);
+  float diff = clamp(dot(N, normalize(vec3(0.28, 0.68, 0.68))), 0.16, 1.0);
+  col *= mix(0.54, 1.42, diff);
 
-  // Glossy wet sky Fresnel sheen across vertical face
-  float fresnel = pow(1.0 - clamp(dot(N, V), 0.0, 1.0), 3.6);
-  vec3 skyRefl = mix(vec3(0.22, 0.30, 0.38), uHorizonColor, 0.34);
-  col = mix(col, skyRefl, fresnel * 0.40);
+  // Wet sky Fresnel sheen across vertical face
+  float fresnel = pow(1.0 - clamp(dot(N, V), 0.0, 1.0), 3.4);
+  vec3 skyRefl = mix(vec3(0.18, 0.27, 0.35), uHorizonColor, 0.32);
+  col = mix(col, skyRefl, fresnel * 0.36);
 
-  // Sharp cold specular highlights running down wet vertical ridges
+  // Crisp cold wet specular glints along sculpted ridges
   vec3 H = normalize(normalize(uGargantuaDir + vec3(0.0, 0.35, 0.85)) + V);
-  float spec = pow(max(0.0, dot(N, H)), 72.0) * (0.16 + fineRidge * 0.42);
-  col += vec3(0.78, 0.87, 0.94) * spec * smoothstep(0.08, 0.94, vFaceFrac);
+  float spec = pow(max(0.0, dot(N, H)), 88.0) * (0.18 + fineRidge * 0.56);
+  col += vec3(0.84, 0.91, 0.97) * spec * smoothstep(0.08, 0.96, vFaceFrac);
 
-  // Subtle cold teal subsurface translucency ONLY in thin curling crest lip
-  float sssBand = smoothstep(0.78, 0.97, vFaceFrac) * (1.0 - smoothstep(0.81, 0.92, vGrid.y));
-  col += vec3(0.028, 0.110, 0.125) * sssBand * (0.35 + chuteRidge * 0.65) * (0.45 + uProgress * 0.55);
+  // Dramatic cold turquoise subsurface backlighting through thin curling crest lip!
+  float sssBand = smoothstep(0.72, 0.97, vFaceFrac) * (1.0 - smoothstep(0.80, 0.92, vGrid.y));
+  col += vec3(0.038, 0.165, 0.185) * sssBand * (0.35 + chuteRidge * 0.65) * (0.55 + uProgress * 0.45);
 
-  // Crisp breaking crest whitewater & windswept vertical spindrift streaks tearing down from crest
+  // Crisp cascading crest whitewater & vertical spindrift chutes tearing down the wall face
   float isFront = 1.0 - smoothstep(0.79, 0.84, vGrid.y);
-  float crestEdge = smoothstep(0.84, 0.995, vFaceFrac) * isFront;
-  float froth = smoothstep(0.26, 0.78, fineRidge * 0.60 + micro * 0.40);
-  float spindrift = pow(clamp(chuteRidge, 0.0, 1.0), 3.0) * smoothstep(0.62, 0.98, vFaceFrac) * 0.36 * isFront;
-  // Churning aerated base boil softening ocean-to-wave horizon seam!
-  float baseBoil = (1.0 - smoothstep(0.0, 0.14, vFaceFrac)) * smoothstep(0.28, 0.76, fineRidge * 0.6 + micro * 0.4) * 0.38;
+  float crestEdge = smoothstep(0.85, 0.995, vFaceFrac) * isFront;
+  float froth = smoothstep(0.22, 0.76, fineRidge * 0.58 + micro * 0.42);
+  float spindrift = pow(clamp(chuteRidge * (0.6 + 0.4 * fineRidge), 0.0, 1.0), 2.8) * smoothstep(0.42, 0.98, vFaceFrac) * 0.44 * isFront;
+  float baseBoil = (1.0 - smoothstep(0.0, 0.13, vFaceFrac)) * smoothstep(0.26, 0.76, fineRidge * 0.6 + micro * 0.4) * 0.46;
 
-  float totalFoam = clamp(crestEdge * froth * 0.86 + spindrift + baseBoil, 0.0, 0.88);
-  vec3 foamCol = mix(vec3(0.82, 0.87, 0.91), vec3(0.46, 0.53, 0.60), uWaveShadow * 0.48);
+  float totalFoam = clamp(crestEdge * froth * 0.90 + spindrift + baseBoil, 0.0, 0.90);
+  vec3 foamCol = mix(vec3(0.86, 0.90, 0.94), vec3(0.50, 0.57, 0.64), uWaveShadow * 0.46);
   col = mix(col, foamCol, totalFoam);
 
-  // Calibrated atmospheric haze keeping close towering walls ominously dark blue-slate!
-  vec3 fogCol = mix(uHorizonColor, uHorizonColor * vec3(0.68, 0.74, 0.81), uWaveShadow * 0.52);
-  float distFog = 1.0 - exp(-pow(dist * uFogDensity * 0.56, 1.42));
-  col = mix(col, fogCol, clamp(distFog, 0.0, 0.76));
+  // Calibrated atmospheric perspective keeping close towering waves deeply contrasting & liquid (not flat grey fog!)
+  vec3 fogCol = mix(uHorizonColor, uHorizonColor * vec3(0.66, 0.73, 0.80), uWaveShadow * 0.52);
+  float distFog = 1.0 - exp(-pow(dist * uFogDensity * 0.44, 1.45));
+  col = mix(col, fogCol, clamp(distFog, 0.0, 0.68));
 
   gl_FragColor = vec4(col, 1.0);
 }
@@ -323,6 +327,7 @@ export class MegaWave {
       uWaveShadow: { value: 0 },
       uProgress: { value: 0 },
       uFogDensity: { value: SHARED_FOG_DENSITY },
+      uClipWater: { value: 0 },
       uHorizonColor: { value: SKY_HORIZON_COLOR.clone() },
       uGargantuaDir: { value: GARGANTUA_DIR.clone() },
     };

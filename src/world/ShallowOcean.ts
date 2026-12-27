@@ -16,10 +16,12 @@ uniform vec2 uSimCenter;
 uniform float uSimSpan;
 uniform float uSimPacked;
 uniform sampler2D uSimTex;
+uniform mat4 uReflMatrix;
 
 varying vec3 vWorldPos;
 varying vec2 vSimUv;
 varying vec4 vClipPos;
+varying vec4 vReflProj;
 varying float vWaveH;
 
 float sampleSimH(vec2 uv) {
@@ -32,25 +34,24 @@ void main() {
   vec4 wp = modelMatrix * vec4(position, 1.0);
   vec2 xz = wp.xz;
 
-  // Layered non-commensurate physical mineral swells
-  float s1 = sin(dot(xz, vec2(0.19, 0.27)) - uTime * 1.12) * 0.020;
-  float s2 = sin(dot(xz, vec2(-0.41, 0.31)) + uTime * 1.48) * 0.011;
-  float s3 = sin(dot(xz, vec2(0.08, 0.14)) - uTime * 0.85) * 0.028;
+  // Layered non-commensurate physical mineral swells (subtle amplitude so waterline never clips reflections!)
+  float s1 = sin(dot(xz, vec2(0.19, 0.27)) - uTime * 1.12) * 0.014;
+  float s2 = sin(dot(xz, vec2(-0.41, 0.31)) + uTime * 1.48) * 0.008;
+  float s3 = sin(dot(xz, vec2(0.08, 0.14)) - uTime * 0.85) * 0.018;
 
   // Gentle suction ramp merging seamlessly into Mega-Wave leading tangent!
   float distToWave = max(0.0, wp.z - uWaveZ);
   float toeRamp = exp(-distToWave * 0.014) * 0.65;
-  float drawdownDip = -uDrawDown * 0.06 * smoothstep(25.0, 220.0, distToWave);
+  float drawdownDip = -uDrawDown * 0.05 * smoothstep(25.0, 220.0, distToWave);
 
   vec2 simUv = (xz - uSimCenter) / uSimSpan + 0.5;
-  float simH = sampleSimH(simUv) * 0.14;
+  float simH = sampleSimH(simUv) * 0.11;
 
   // Rolling 3D Precursor Tidal Surge Bore Wave sweeping across shallow ocean!
   float surgeBore = 0.0;
   if (uSurgeStrength > 0.005) {
     float surgeDz = wp.z - uSurgeZ;
     float chop = 0.72 + 0.28 * sin(wp.x * 0.24 + uTime * 2.8) * cos(wp.x * 0.11 - uTime * 1.4);
-    // Asymmetric steep leading face (+Z) and gentle trailing back (-Z) like a real hydraulic bore!
     float width = surgeDz > 0.0 ? 2.4 : 6.8;
     surgeBore = uSurgeStrength * 0.92 * exp(-pow(surgeDz / width, 2.0)) * chop;
   }
@@ -62,6 +63,9 @@ void main() {
   vSimUv = simUv;
   vWaveH = h;
   vClipPos = projectionMatrix * viewMatrix * wp;
+  // Project exact flat reflection-plane coordinate (y = 0) through mirrored reflection camera matrix
+  // so reflections NEVER detach, shift, or clip through objects at the waterline!
+  vReflProj = uReflMatrix * vec4(wp.x, 0.0, wp.z, 1.0);
 
   gl_Position = vClipPos;
 }
@@ -97,6 +101,7 @@ uniform float uSurgeStrength;
 varying vec3 vWorldPos;
 varying vec2 vSimUv;
 varying vec4 vClipPos;
+varying vec4 vReflProj;
 varying float vWaveH;
 
 // Pure analytic 2D gradient noise — ZERO repeating tileable wallpaper grid!
@@ -127,24 +132,27 @@ float linearizeDepth(float depthSample) {
   return (2.0 * uCameraNear * uCameraFar) / max(0.0001, (uCameraFar + uCameraNear - zNdc * (uCameraFar - uCameraNear)));
 }
 
-// Crisp high-frequency wind-whipped micro-capillary mineral ocean height!
+  // Crisp high-frequency wind-whipped micro-capillary mineral ocean height (anisotropic swells + capillary chop!)
 float waveHeightAnalytic(vec2 xz, float dist) {
   float pull = uTime * (0.16 + uDrawDown * 0.65);
   vec2 flow = vec2(0.0, -pull);
   float h = 0.0;
-  h += sin(dot(xz, vec2(0.31, 0.43)) + uTime * 1.15) * 0.036;
-  h += sin(dot(xz, vec2(-0.67, 0.29)) - uTime * 1.52) * 0.022;
-  h += gnoise(xz * 0.48 + flow * 0.45 + vec2(uTime * 0.09, 0.0)) * 0.072;
-  h += gnoise(xz * 1.25 - flow * 0.75 - vec2(uTime * 0.16, uTime * 0.12)) * 0.046;
-  float nearFade = 1.0 - smoothstep(14.0, 130.0, dist);
-  h += gnoise(xz * 3.4 + vec2(uTime * 0.34, -uTime * 0.52)) * 0.028 * nearFade;
-  h += gnoise(xz * 7.8 - vec2(uTime * 0.55, uTime * 0.68)) * 0.016 * nearFade;
-  h += gnoise(xz * 15.5 + vec2(-uTime * 0.72, uTime * 0.85)) * 0.008 * nearFade;
+  // Wind-driven directional swells across Miller's shallow ocean
+  h += sin(dot(xz, vec2(0.28, 0.48)) + uTime * 1.10) * 0.028;
+  h += sin(dot(xz, vec2(-0.62, 0.34)) - uTime * 1.48) * 0.017;
+  h += sin(dot(xz, vec2(0.14, 0.88)) - uTime * 1.85) * 0.011;
+  h += gnoise(xz * 0.52 + flow * 0.45 + vec2(uTime * 0.08, 0.0)) * 0.058;
+  h += gnoise(xz * 1.38 - flow * 0.78 - vec2(uTime * 0.16, uTime * 0.14)) * 0.036;
+  float nearFade = 1.0 - smoothstep(14.0, 140.0, dist);
+  float ultraNear = 1.0 - smoothstep(4.0, 38.0, dist);
+  h += gnoise(xz * 3.8 + vec2(uTime * 0.32, -uTime * 0.54)) * 0.022 * nearFade;
+  h += gnoise(xz * 8.6 - vec2(uTime * 0.52, uTime * 0.68)) * 0.013 * nearFade;
+  h += gnoise(xz * 18.5 + vec2(-uTime * 0.74, uTime * 0.92)) * 0.0065 * ultraNear;
   return h;
 }
 
 vec3 computeNormal(vec2 xz, vec2 simUv, float dist) {
-  float e = 0.05 + dist * 0.0014;
+  float e = 0.045 + dist * 0.0012;
   float hC = waveHeightAnalytic(xz, dist);
   float hR = waveHeightAnalytic(xz + vec2(e, 0.0), dist);
   float hU = waveHeightAnalytic(xz + vec2(0.0, e), dist);
@@ -152,20 +160,20 @@ vec3 computeNormal(vec2 xz, vec2 simUv, float dist) {
   float nx = (hC - hR) / e;
   float nz = (hC - hU) / e;
 
-  // Calibrated 512x512 GPU ripple gradient (NO chrome mercury blisters or black crescents!)
+  // Crisp 512x512 GPU ripple & Kelvin wake normal gradient
   if (simUv.x > 0.015 && simUv.x < 0.985 && simUv.y > 0.015 && simUv.y < 0.985) {
     float eps = 1.0 / 512.0;
     float sL = sampleSimH(simUv - vec2(eps, 0.0));
     float sR = sampleSimH(simUv + vec2(eps, 0.0));
     float sD = sampleSimH(simUv - vec2(0.0, eps));
     float sU = sampleSimH(simUv + vec2(0.0, eps));
-    nx += (sL - sR) * 2.4;
-    nz += (sD - sU) * 2.4;
+    nx += (sL - sR) * 2.8;
+    nz += (sD - sU) * 2.8;
   }
 
-  vec2 grad = vec2(nx, nz) * 0.68;
+  vec2 grad = vec2(nx, nz) * 0.62;
   float gl = length(grad);
-  if (gl > 0.50) grad = grad * (0.50 / gl);
+  if (gl > 0.46) grad = grad * (0.46 / gl);
   return normalize(vec3(grad.x, 1.0, grad.y));
 }
 
@@ -179,19 +187,20 @@ void main() {
 
   // True physical Schlick Fresnel (F0 = 0.02 for clear mineral water)
   float NdotV = clamp(dot(N, V), 0.0, 1.0);
-  float fresnel = clamp(0.025 + 0.975 * pow(1.0 - NdotV, 4.4), 0.03, 0.95);
+  float fresnel = clamp(0.022 + 0.94 * pow(1.0 - NdotV, 4.6), 0.025, 0.93);
 
-  // --- REAL-TIME DEPTH-BASED UNDERWATER REFRACTION ---
+  // --- REAL-TIME DEPTH-BASED UNDERWATER REFRACTION (underwater-clipped pass -> ZERO above-water bleed!) ---
   float rawBgDepth = texture2D(uRefractionDepthTex, clamp(ndc, 0.002, 0.998)).r;
   float bgLin = linearizeDepth(rawBgDepth);
   float waterLin = linearizeDepth(gl_FragCoord.z);
   float rawThickness = max(0.0, bgLin - waterLin);
 
-  // Offset refraction screen UV proportionally to water thickness, preventing dry above-water ghosting!
-  vec2 refrOffset = N.xz * clamp(rawThickness * 0.09, 0.0, 0.032) / max(1.0, dist * 0.04);
+  // Smooth contact-edge attenuation so refraction never smears across boot/strut/hull seams
+  float contactMask = smoothstep(0.015, 0.22, rawThickness);
+  vec2 refrOffset = N.xz * clamp(rawThickness * 0.065, 0.0, 0.022) * contactMask / max(1.0, dist * 0.05);
   vec2 refrUv = clamp(ndc + refrOffset, 0.002, 0.998);
   float refrBgLin = linearizeDepth(texture2D(uRefractionDepthTex, refrUv).r);
-  if (refrBgLin < waterLin) {
+  if (refrBgLin < waterLin + 0.005) {
     refrUv = clamp(ndc, 0.002, 0.998);
     refrBgLin = bgLin;
   }
@@ -199,50 +208,59 @@ void main() {
   vec3 refrCol = texture2D(uRefractionTex, refrUv).rgb;
 
   // Subtle animated shallow underwater mineral caustics
-  float cFade = (1.0 - smoothstep(14.0, 72.0, dist)) * smoothstep(0.02, 0.25, thickness) * (1.0 - smoothstep(1.2, 3.5, thickness));
-  float caustA = gnoise(vWorldPos.xz * 1.45 + N.xz * 1.2 + vec2(uTime * 0.35, -uTime * 0.24));
-  float caustB = gnoise(vWorldPos.xz * 2.65 - N.xz * 0.9 - vec2(uTime * 0.28, uTime * 0.38));
-  float caustics = pow(clamp(1.0 - abs(caustA + caustB) * 1.05, 0.0, 1.0), 4.6);
-  refrCol += vec3(0.048, 0.072, 0.085) * caustics * cFade * (1.0 - uWaveShadow * 0.55);
+  float cFade = (1.0 - smoothstep(14.0, 72.0, dist)) * smoothstep(0.02, 0.22, thickness) * (1.0 - smoothstep(1.2, 3.5, thickness));
+  float caustA = gnoise(vWorldPos.xz * 1.55 + N.xz * 1.15 + vec2(uTime * 0.35, -uTime * 0.24));
+  float caustB = gnoise(vWorldPos.xz * 2.85 - N.xz * 0.85 - vec2(uTime * 0.28, uTime * 0.38));
+  float caustics = pow(clamp(1.0 - abs(caustA + caustB) * 1.05, 0.0, 1.0), 4.8);
+  refrCol += vec3(0.052, 0.078, 0.094) * caustics * cFade * (1.0 - uWaveShadow * 0.55);
 
-  // Cold desaturated brooding steel-slate mineral water (Interstellar palette, NOT pastel cyan!)
-  vec3 scatterTint = mix(vec3(0.022, 0.032, 0.040), vec3(0.010, 0.018, 0.024), uWaveShadow * 0.58);
-  vec3 transmittance = exp(-thickness * vec3(1.45, 1.08, 0.94));
+  // Cold brooding steel-slate mineral water (Interstellar palette with Beer-Lambert depth absorption)
+  vec3 scatterTint = mix(vec3(0.018, 0.030, 0.039), vec3(0.009, 0.016, 0.022), uWaveShadow * 0.58);
+  vec3 transmittance = exp(-thickness * vec3(1.55, 1.12, 0.96));
   vec3 underWater = mix(scatterTint, refrCol, transmittance);
 
-  // --- REAL-TIME PLANAR REFLECTION (gentle distortion!) ---
-  vec2 reflUv = vec2(ndc.x, 1.0 - ndc.y);
-  vec2 reflOffset = N.xz * mix(0.020, 0.008, clamp(dist / 120.0, 0.0, 1.0));
-  reflUv = clamp(reflUv + reflOffset, 0.002, 0.998);
+  // --- EXACT MATRIX-PROJECTED PLANAR REFLECTION (ZERO waterline clipping / detachment!) ---
+  vec2 baseReflUv = vReflProj.xy / max(vReflProj.w, 0.0001);
+  // Attenuate distortion ONLY right along close object-water contact seams; keep organic wind-rippled reflection across open sea!
+  float nearContactAtten = mix(mix(0.18, 1.0, contactMask), 1.0, smoothstep(18.0, 42.0, dist));
+  float reflDistortScale = mix(0.017, 0.013, clamp(dist / 140.0, 0.0, 1.0)) * nearContactAtten;
+  vec2 reflOffset = vec2(N.x * reflDistortScale * 1.25, N.z * reflDistortScale * 0.85);
+  vec2 reflUv = clamp(baseReflUv + reflOffset, 0.002, 0.998);
   vec3 reflCol = texture2D(uReflectionTex, reflUv).rgb;
 
-  // Combine refracted underwater world & real planar reflection via physical Fresnel
+  // Combine refracted underwater world & exact planar reflection via physical Fresnel
   vec3 col = mix(underWater, reflCol, fresnel);
 
-  // Crisp overcast specular glints from Gargantua's direction
+  // Dual-lobe overcast specular glints from Gargantua's direction (pinpoint sun sparkle + soft sky sheen)
   vec3 L = normalize(uGargantuaDir + vec3(0.0, 0.22, 0.0));
   vec3 H = normalize(L + V);
-  float spec = pow(max(0.0, dot(N, H)), 190.0) * 0.58 * (1.0 - uWaveShadow * 0.62);
-  col += vec3(1.0, 0.96, 0.90) * spec;
+  float specTight = pow(max(0.0, dot(N, H)), 320.0) * 0.82;
+  float specBroad = pow(max(0.0, dot(N, H)), 42.0) * 0.14;
+  col += vec3(1.0, 0.96, 0.90) * (specTight + specBroad) * (1.0 - uWaveShadow * 0.62);
 
-  // --- AUTOMATIC PHYSICAL CONTACT MENISCUS FOAM (boots, struts, hull, ramp, debris!) ---
-  float fNoise1 = gnoise(vWorldPos.xz * 2.4 + vec2(uTime * 0.12, -uTime * 0.22)) * 0.5 + 0.5;
-  float fNoise2 = gnoise(vWorldPos.xz * 6.8 - vec2(uTime * 0.25, uTime * 0.18)) * 0.5 + 0.5;
-  float lacy = smoothstep(0.34, 0.82, fNoise1 * 0.6 + fNoise2 * 0.45);
+  // --- AUTOMATIC PHYSICAL CONTACT MENISCUS FOAM & DELICATE CELLULAR WAKE TRAILS ---
+  float fNoise1 = gnoise(vWorldPos.xz * 2.6 + vec2(uTime * 0.12, -uTime * 0.22)) * 0.5 + 0.5;
+  float fNoise2 = gnoise(vWorldPos.xz * 8.4 - vec2(uTime * 0.25, uTime * 0.18)) * 0.5 + 0.5;
+  float fNoise3 = gnoise(vWorldPos.xz * 22.0 + vec2(uTime * 0.18, uTime * 0.31)) * 0.5 + 0.5;
+  float lacy = smoothstep(0.36, 0.84, fNoise1 * 0.45 + fNoise2 * 0.35 + fNoise3 * 0.25);
+  // Crisp broken cellular froth web (NEVER a solid white paint blob!)
+  float webLine = 1.0 - abs(fNoise2 * 2.0 - 1.0);
+  float bubbles = smoothstep(0.42, 0.88, fNoise3);
+  float cellular = clamp(pow(webLine, 2.2) * 0.72 + bubbles * 0.45, 0.0, 1.0);
 
   float foamMask = 0.0;
-  // Delicate subtle contact meniscus (NO glowing white sneaker rings around ankles!)
-  float contactFade = 1.0 - smoothstep(20.0, 44.0, dist);
-  float contactEdge = (1.0 - smoothstep(0.0, 0.052, thickness)) * step(0.002, rawThickness) * contactFade;
+  // Crisp delicate physical contact meniscus where boots, struts, hull, and debris pierce the ocean
+  float contactFade = 1.0 - smoothstep(22.0, 52.0, dist);
+  float contactEdge = (1.0 - smoothstep(0.0, 0.062, thickness)) * step(0.002, rawThickness) * contactFade;
   foamMask = max(foamMask, contactEdge * lacy * 0.34);
 
-  // GPU wake ripple crests + persistent B-channel aerated whitewater foam trail!
+  // GPU wake ripple crests + delicate broken cellular whitewater foam trail
   float simCrest = abs(sampleSimH(vSimUv));
   float simFoam = (vSimUv.x > 0.015 && vSimUv.x < 0.985 && vSimUv.y > 0.015 && vSimUv.y < 0.985)
     ? texture2D(uSimTex, vSimUv).b : 0.0;
-  float wakeLace = smoothstep(0.24, 0.80, fNoise1 * 0.42 + fNoise2 * fNoise2 * 0.78);
-  foamMask = max(foamMask, smoothstep(0.30, 0.70, simCrest) * lacy * 0.44);
-  foamMask = max(foamMask, smoothstep(0.10, 0.72, simFoam) * wakeLace * 0.48);
+  float wakeBreakup = smoothstep(0.18, 0.85, fNoise1 * 0.38 + cellular * 0.82);
+  foamMask = max(foamMask, smoothstep(0.28, 0.72, simCrest) * lacy * 0.34);
+  foamMask = max(foamMask, smoothstep(0.10, 0.78, simFoam) * wakeBreakup * 0.44);
 
   // Domain-warped organic tidal draw-down currents racing toward oncoming wave
   if (uDrawDown > 0.01) {
@@ -349,6 +367,7 @@ export class ShallowOcean {
       uSimSpan: { value: waterSim.worldSpan },
       uSimPacked: { value: waterSim.isPacked ? 1 : 0 },
       uSimTex: { value: waterSim.getTexture() },
+      uReflMatrix: { value: new THREE.Matrix4() },
       uReflectionTex: { value: null },
       uRefractionTex: { value: null },
       uRefractionDepthTex: { value: null },

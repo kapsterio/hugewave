@@ -1,155 +1,178 @@
 import * as THREE from 'three';
+import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { PART_DEFINITIONS, PartDefinition, PartId, SEABED_Y } from '../types';
 import { TextureLibrary } from '../utils/textures';
+import { applyWorldWetness, WorldWetnessUniforms } from '../utils/wetness';
 
-/** Builds one of 5 distinct, intricately modeled aerospace salvage modules. */
-export function buildSalvagePartMesh(id: PartId, textures: TextureLibrary): THREE.Group {
-  const g = new THREE.Group();
+export interface SalvageAssetTemplates {
+  parts: Record<PartId, THREE.Group>;
+  skid: THREE.Group;
+}
 
-  const titanium = new THREE.MeshStandardMaterial({
-    color: 0x7c8690,
-    normalMap: textures.rangerHull.normalMap,
-    normalScale: new THREE.Vector2(0.55, 0.55),
-    roughnessMap: textures.rangerHull.roughnessMap,
-    roughness: 0.42,
-    metalness: 0.86,
-  });
-  const darkHousing = new THREE.MeshStandardMaterial({
-    color: 0x22282e,
-    normalMap: textures.rangerHull.normalMap,
-    normalScale: new THREE.Vector2(0.45, 0.45),
-    roughnessMap: textures.rangerHull.roughnessMap,
-    roughness: 0.56,
-    metalness: 0.68,
-  });
-  const copper = new THREE.MeshStandardMaterial({
-    color: 0xb86a35,
-    roughness: 0.28,
-    metalness: 0.92,
-  });
-  const kapton = new THREE.MeshStandardMaterial({
-    map: textures.kaptonFoil.map,
-    normalMap: textures.kaptonFoil.normalMap,
-    roughnessMap: textures.kaptonFoil.roughnessMap,
-    roughness: 0.30,
-    metalness: 0.92,
-  });
+let cachedTemplates: SalvageAssetTemplates | null = null;
 
-  if (id === 'igniter') {
-    // Copper-tungsten coiled plasma igniter core with ceramic fin collar
-    const core = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.22, 0.86, 16), darkHousing);
-    core.rotation.z = Math.PI / 2;
-    core.castShadow = true;
-    g.add(core);
-    for (let i = -2; i <= 2; i++) {
-      const coil = new THREE.Mesh(new THREE.TorusGeometry(0.21, 0.032, 10, 20), copper);
-      coil.rotation.y = Math.PI / 2;
-      coil.position.x = i * 0.13;
-      g.add(coil);
-    }
-    const glow = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.11, 0.11, 0.84, 12),
-      new THREE.MeshStandardMaterial({ color: 0xffa652, emissive: 0xff7b1c, emissiveIntensity: 2.2 })
-    );
-    glow.rotation.z = Math.PI / 2;
-    g.add(glow);
-    // Dark recessed aperture bezel + cross-vane so core reads as deep plasma chamber (not flat sticker!)
-    for (const side of [-1, 1]) {
-      const bezel = new THREE.Mesh(new THREE.TorusGeometry(0.135, 0.024, 8, 18), darkHousing);
-      bezel.rotation.y = Math.PI / 2;
-      bezel.position.x = side * 0.43;
-      g.add(bezel);
-      const vaneH = new THREE.Mesh(new THREE.BoxGeometry(0.03, 0.022, 0.24), titanium);
-      vaneH.position.x = side * 0.43;
-      g.add(vaneH);
-      // Beveled aerospace grip handle for realistic two-handed carrying!
-      const handle = new THREE.Mesh(new THREE.CylinderGeometry(0.016, 0.016, 0.34, 8), titanium);
-      handle.rotation.x = Math.PI / 2;
-      handle.position.set(side * 0.44, 0.16, 0);
-      g.add(handle);
-    }
-    const cap = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.50, 0.46), titanium);
-    cap.position.x = 0.45;
-    cap.visible = false;
-    g.add(cap);
-  } else if (id === 'coolant') {
-    // Twin pressurized titanium cryo-coolant canisters in armored manifold frame
-    for (const s of [-0.19, 0.19]) {
-      const tank = new THREE.Mesh(new THREE.CapsuleGeometry(0.13, 0.52, 8, 16), titanium);
-      tank.rotation.z = Math.PI / 2;
-      tank.position.z = s;
-      tank.castShadow = true;
-      g.add(tank);
-      const band = new THREE.Mesh(
-        new THREE.CylinderGeometry(0.138, 0.138, 0.09, 16),
-        new THREE.MeshStandardMaterial({ color: 0x3ec6ff, emissive: 0x1ca8ff, emissiveIntensity: 1.6 })
-      );
-      band.rotation.z = Math.PI / 2;
-      band.position.z = s;
-      g.add(band);
-    }
-    for (const fx of [-0.32, 0.32]) {
-      const brace = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.32, 0.62), darkHousing);
-      brace.position.x = fx;
-      g.add(brace);
-    }
-  } else if (id === 'fuel_cell') {
-    // Hex-armored shielded fusion fuel cell with glowing amber containment core
-    const body = new THREE.Mesh(new THREE.CylinderGeometry(0.32, 0.32, 0.62, 6), darkHousing);
-    body.rotation.x = Math.PI / 2;
-    body.castShadow = true;
-    g.add(body);
-    const core = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.18, 0.18, 0.68, 12),
-      new THREE.MeshStandardMaterial({ color: 0xffd56a, emissive: 0xffaa22, emissiveIntensity: 2.5 })
-    );
-    core.rotation.x = Math.PI / 2;
-    g.add(core);
-    for (const s of [-1, 1]) {
-      const handle = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.06, 0.08), titanium);
-      handle.position.set(0, 0.34, s * 0.22);
-      g.add(handle);
-    }
-  } else if (id === 'avionics') {
-    // Gold-Kapton foil wrapped inertial navigation gyro unit with optical lens
-    const chassis = new THREE.Mesh(new THREE.BoxGeometry(0.76, 0.44, 0.56), kapton);
-    chassis.castShadow = true;
-    g.add(chassis);
-    const bezel = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.18, 0.18, 16), darkHousing);
-    bezel.rotation.x = Math.PI / 2;
-    bezel.position.set(0, 0.02, 0.32);
-    g.add(bezel);
-    const lens = new THREE.Mesh(
-      new THREE.SphereGeometry(0.11, 14, 10),
-      new THREE.MeshStandardMaterial({ color: 0x5effb8, emissive: 0x2cd48f, emissiveIntensity: 2.2, roughness: 0.1 })
-    );
-    lens.position.set(0, 0.02, 0.35);
-    g.add(lens);
-    const ant = new THREE.Mesh(new THREE.CylinderGeometry(0.018, 0.022, 0.38, 6), titanium);
-    ant.position.set(0.28, 0.36, -0.14);
-    g.add(ant);
-  } else {
-    // Industrial high-voltage ignition bus relay pack with copper busbars & heatsink fins
-    const chassis = new THREE.Mesh(new THREE.BoxGeometry(0.84, 0.38, 0.58), darkHousing);
-    chassis.castShadow = true;
-    g.add(chassis);
-    for (let i = -3; i <= 3; i++) {
-      const fin = new THREE.Mesh(new THREE.BoxGeometry(0.04, 0.46, 0.52), titanium);
-      fin.position.set(i * 0.1, 0.06, 0);
-      g.add(fin);
-    }
-    const bar = new THREE.Mesh(new THREE.BoxGeometry(0.76, 0.08, 0.09), copper);
-    bar.position.set(0, 0.25, 0.22);
-    g.add(bar);
-    const led = new THREE.Mesh(
-      new THREE.BoxGeometry(0.42, 0.06, 0.05),
-      new THREE.MeshStandardMaterial({ color: 0xff6b57, emissive: 0xff3b24, emissiveIntensity: 2.8 })
-    );
-    led.position.set(0, 0.21, -0.28);
-    g.add(led);
+function mapSalvageMaterial(
+  matName: string,
+  textures: TextureLibrary,
+  wetness?: WorldWetnessUniforms
+): THREE.Material {
+  let mat: THREE.MeshStandardMaterial;
+  switch (matName) {
+    case 'TitaniumAlloy':
+      mat = new THREE.MeshStandardMaterial({
+        color: 0x86909a,
+        normalMap: textures.rangerHull.normalMap,
+        normalScale: new THREE.Vector2(0.45, 0.45),
+        roughnessMap: textures.rangerHull.roughnessMap,
+        roughness: 0.34,
+        metalness: 0.90,
+      });
+      break;
+    case 'DarkAlloy':
+      mat = new THREE.MeshStandardMaterial({
+        color: 0x242a31,
+        normalMap: textures.rangerHull.normalMap,
+        normalScale: new THREE.Vector2(0.42, 0.42),
+        roughnessMap: textures.rangerHull.roughnessMap,
+        roughness: 0.48,
+        metalness: 0.76,
+      });
+      break;
+    case 'ChromePiston':
+      mat = new THREE.MeshStandardMaterial({
+        color: 0xc8d2da,
+        roughness: 0.14,
+        metalness: 0.98,
+      });
+      break;
+    case 'SootBlack':
+      mat = new THREE.MeshStandardMaterial({
+        color: 0x101418,
+        roughness: 0.88,
+        metalness: 0.18,
+      });
+      break;
+    case 'CopperAlloy':
+      mat = new THREE.MeshStandardMaterial({
+        color: 0xc27036,
+        roughness: 0.28,
+        metalness: 0.94,
+      });
+      break;
+    case 'KaptonFoil':
+      mat = new THREE.MeshStandardMaterial({
+        map: textures.kaptonFoil.map,
+        normalMap: textures.kaptonFoil.normalMap,
+        normalScale: new THREE.Vector2(1.2, 1.2),
+        roughnessMap: textures.kaptonFoil.roughnessMap,
+        roughness: 0.28,
+        metalness: 0.94,
+      });
+      break;
+    case 'HazardYellow':
+      mat = new THREE.MeshStandardMaterial({
+        color: 0xd49a28,
+        roughness: 0.56,
+        metalness: 0.14,
+      });
+      break;
+    case 'AccentOrange':
+      mat = new THREE.MeshStandardMaterial({
+        color: 0xc24c28,
+        roughness: 0.52,
+        metalness: 0.12,
+      });
+      break;
+    case 'RangerHull':
+      mat = new THREE.MeshStandardMaterial({
+        color: 0xcfd6dc,
+        map: textures.rangerHull.map,
+        normalMap: textures.rangerHull.normalMap,
+        roughnessMap: textures.rangerHull.roughnessMap,
+        roughness: 0.55,
+        metalness: 0.24,
+      });
+      break;
+    case 'GlowOrange':
+      return new THREE.MeshStandardMaterial({ color: 0xffa652, emissive: 0xff7818, emissiveIntensity: 2.3, roughness: 0.2 });
+    case 'GlowCyan':
+      return new THREE.MeshStandardMaterial({ color: 0x4ad0ff, emissive: 0x18a6ff, emissiveIntensity: 1.9, roughness: 0.2 });
+    case 'GlowAmber':
+      return new THREE.MeshStandardMaterial({ color: 0xffd56a, emissive: 0xffaa22, emissiveIntensity: 2.4, roughness: 0.2 });
+    case 'GlowEmerald':
+      return new THREE.MeshStandardMaterial({ color: 0x5effb8, emissive: 0x2cd48f, emissiveIntensity: 2.2, roughness: 0.12 });
+    case 'GlowCoral':
+      return new THREE.MeshStandardMaterial({ color: 0xff6b57, emissive: 0xff3b24, emissiveIntensity: 2.6, roughness: 0.2 });
+    default:
+      mat = new THREE.MeshStandardMaterial({ color: 0x55606a, roughness: 0.45, metalness: 0.72 });
+      break;
   }
 
-  return g;
+  if (wetness) {
+    applyWorldWetness(mat, wetness, `salvage_wet_${matName}`, 0.34);
+  }
+  return mat;
+}
+
+export async function loadSalvageTemplates(
+  textures: TextureLibrary,
+  wetness?: WorldWetnessUniforms
+): Promise<SalvageAssetTemplates> {
+  const loader = new GLTFLoader();
+  const gltf = await loader.loadAsync('/models/salvage_parts.glb');
+
+  const matCache = new Map<string, THREE.Material>();
+  const getMat = (name: string) => {
+    if (!matCache.has(name)) matCache.set(name, mapSalvageMaterial(name, textures, wetness));
+    return matCache.get(name)!;
+  };
+
+  const parts = {} as Record<PartId, THREE.Group>;
+  let skid = new THREE.Group();
+
+  const ids: PartId[] = ['igniter', 'coolant', 'fuel_cell', 'avionics', 'relay'];
+  for (const id of ids) {
+    const node = gltf.scene.getObjectByName(`Salvage_${id}`);
+    const grp = new THREE.Group();
+    if (node) {
+      const cloned = node.clone(true);
+      cloned.position.set(0, 0, 0);
+      cloned.traverse((obj) => {
+        if (!(obj instanceof THREE.Mesh)) return;
+        obj.castShadow = true;
+        obj.receiveShadow = true;
+        const m = Array.isArray(obj.material) ? obj.material[0] : obj.material;
+        obj.material = getMat(m?.name || 'DarkAlloy');
+      });
+      grp.add(cloned);
+    }
+    parts[id] = grp;
+  }
+
+  const skidNode = gltf.scene.getObjectByName('Salvage_Skid');
+  if (skidNode) {
+    const cloned = skidNode.clone(true);
+    cloned.position.set(0, 0, 0);
+    cloned.traverse((obj) => {
+      if (!(obj instanceof THREE.Mesh)) return;
+      obj.castShadow = true;
+      obj.receiveShadow = true;
+      const m = Array.isArray(obj.material) ? obj.material[0] : obj.material;
+      obj.material = getMat(m?.name || 'DarkAlloy');
+    });
+    skid.add(cloned);
+  }
+
+  cachedTemplates = { parts, skid };
+  return cachedTemplates;
+}
+
+/** Builds one of 5 high-detail Blender-sculpted aerospace salvage modules. */
+export function buildSalvagePartMesh(id: PartId, _textures: TextureLibrary): THREE.Group {
+  if (cachedTemplates?.parts[id]) {
+    return cachedTemplates.parts[id].clone(true);
+  }
+  return new THREE.Group();
 }
 
 export interface WorldSalvageObject {
@@ -168,82 +191,51 @@ export function createWorldSalvageObjects(textures: TextureLibrary): WorldSalvag
 
   for (const def of PART_DEFINITIONS) {
     const group = new THREE.Group();
-    group.position.set(def.worldPos[0], SEABED_Y + 0.34, def.worldPos[1]);
+    group.position.set(def.worldPos[0], SEABED_Y + 0.30, def.worldPos[1]);
 
-    // Chamfered octagonal aerospace transit skid + tubular titanium carry rails (no Lego yellow cubes!)
-    const skidMat = new THREE.MeshStandardMaterial({ color: 0x262d34, roughness: 0.48, metalness: 0.78 });
-    const railMat = new THREE.MeshStandardMaterial({ color: 0x76808a, roughness: 0.30, metalness: 0.90 });
-    const claspMat = new THREE.MeshStandardMaterial({ color: 0x8e6930, roughness: 0.52, metalness: 0.60 });
-
-    const skidShape = new THREE.Shape();
-    const hw = 0.58;
-    const hd = 0.46;
-    const ch = 0.14;
-    skidShape.moveTo(-hw + ch, -hd);
-    skidShape.lineTo(hw - ch, -hd);
-    skidShape.lineTo(hw, -hd + ch);
-    skidShape.lineTo(hw, hd - ch);
-    skidShape.lineTo(hw - ch, hd);
-    skidShape.lineTo(-hw + ch, hd);
-    skidShape.lineTo(-hw, hd - ch);
-    skidShape.lineTo(-hw, -hd + ch);
-    skidShape.closePath();
-
-    const skidGeo = new THREE.ExtrudeGeometry(skidShape, {
-      depth: 0.10,
-      bevelEnabled: true,
-      bevelThickness: 0.025,
-      bevelSize: 0.022,
-      bevelSegments: 2,
-    });
-    skidGeo.rotateX(Math.PI / 2);
-    const skidFrame = new THREE.Mesh(skidGeo, skidMat);
-    skidFrame.position.set(0, 0.04, 0);
-    skidFrame.castShadow = true;
-    skidFrame.receiveShadow = true;
-    group.add(skidFrame);
-
-    for (const sz of [-0.36, 0.36]) {
-      const rail = new THREE.Mesh(new THREE.CylinderGeometry(0.022, 0.022, 0.92, 10), railMat);
-      rail.rotation.z = Math.PI / 2;
-      rail.position.set(0, 0.11, sz);
-      group.add(rail);
-      for (const sx of [-0.34, 0.34]) {
-        const clasp = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.06, 0.07), claspMat);
-        clasp.position.set(sx, 0.09, sz);
-        group.add(clasp);
-      }
+    if (cachedTemplates?.skid) {
+      const skid = cachedTemplates.skid.clone(true);
+      skid.position.set(0, 0.02, 0);
+      group.add(skid);
     }
 
     const mesh = buildSalvagePartMesh(def.id, textures);
-    mesh.position.y = 0.24;
-    mesh.rotation.set(0.05, (def.worldPos[0] * 0.17) % (Math.PI * 2), -0.04);
+    mesh.position.y = 0.34;
+    mesh.rotation.set(0.04, (def.worldPos[0] * 0.17) % (Math.PI * 2), -0.03);
     group.add(mesh);
 
     // Compact aerospace recovery strobe transponder mast
     const mast = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.011, 0.015, 0.44, 6),
-      new THREE.MeshStandardMaterial({ color: 0x555c64, roughness: 0.36, metalness: 0.88 })
+      new THREE.CylinderGeometry(0.011, 0.015, 0.44, 8),
+      new THREE.MeshStandardMaterial({ color: 0x5c646d, roughness: 0.34, metalness: 0.88 })
     );
-    mast.position.set(0.36, 0.34, -0.24);
+    mast.position.set(0.38, 0.38, -0.26);
     group.add(mast);
 
+    // HDR emissive strobe bulb (naturally blooms circularly via UnrealBloomPass — ZERO square GTAO sprite quad!)
     const beaconMat = new THREE.MeshBasicMaterial({ color: def.accentHex });
-    const bulb = new THREE.Mesh(new THREE.SphereGeometry(0.032, 10, 10), beaconMat);
-    bulb.position.set(0.36, 0.58, -0.24);
+    const bulbMat = new THREE.MeshStandardMaterial({
+      color: def.accentHex,
+      emissive: def.accentHex,
+      emissiveIntensity: 5.5,
+      roughness: 0.15,
+    });
+    const bulb = new THREE.Mesh(new THREE.SphereGeometry(0.036, 12, 12), bulbMat);
+    bulb.position.set(0.38, 0.62, -0.26);
     group.add(bulb);
 
     const flareMat = new THREE.SpriteMaterial({
       map: textures.glowSprite,
       color: def.accentHex,
       transparent: true,
-      opacity: 0.44,
+      opacity: 0.0,
       blending: THREE.AdditiveBlending,
       depthWrite: false,
     });
     const flareSprite = new THREE.Sprite(flareMat);
-    flareSprite.position.set(0.36, 0.58, -0.24);
+    flareSprite.position.set(0.38, 0.62, -0.26);
     flareSprite.scale.set(0.75, 0.75, 1);
+    flareSprite.visible = false;
     group.add(flareSprite);
 
     const beamGeo = new THREE.CylinderGeometry(0.04, 0.16, 1.8, 8, 1, true);
@@ -256,12 +248,12 @@ export function createWorldSalvageObjects(textures: TextureLibrary): WorldSalvag
       side: THREE.DoubleSide,
     });
     const beaconBeam = new THREE.Mesh(beamGeo, beamMat);
-    beaconBeam.position.set(0.36, 1.9, -0.24);
+    beaconBeam.position.set(0.38, 1.9, -0.26);
     beaconBeam.visible = false;
     group.add(beaconBeam);
 
     const beaconLight = new THREE.PointLight(def.accentHex, 3.2, 8, 2);
-    beaconLight.position.set(0.36, 0.95, -0.24);
+    beaconLight.position.set(0.38, 0.95, -0.26);
     group.add(beaconLight);
 
     results.push({

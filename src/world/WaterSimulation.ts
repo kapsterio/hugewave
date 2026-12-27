@@ -92,10 +92,10 @@ void main() {
   h += vel;
   h *= 0.9965;
 
-  // Subtle aerated foam build-up when waves slap against solid hull/debris boundaries
+  // Subtle aerated foam build-up when waves slap against solid hull/debris boundaries + crisp natural decay
   float wallContact = max(max(obsL, obsR), max(obsD, obsU));
   float foamAvg = (sL.z + sR.z + sD.z + sU.z) * 0.25;
-  foam = mix(foam, foamAvg, 0.16) * 0.986 + wallContact * abs(vel) * 0.35;
+  foam = mix(foam, foamAvg, 0.24) * 0.962 + wallContact * abs(vel) * 0.24;
 
   float edge = min(min(vUv.x, 1.0 - vUv.x), min(vUv.y, 1.0 - vUv.y));
   float borderFade = smoothstep(0.0, 0.07, edge);

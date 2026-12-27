@@ -14,6 +14,7 @@ export interface TextureLibrary {
   heatTiles: PBRTextureSet;
   suitFabric: PBRTextureSet;
   suitCarbon: PBRTextureSet;
+  compositeScuff: PBRTextureSet;
   gloveGrip: PBRTextureSet;
   chronoDisplay: THREE.CanvasTexture;
   seabed: PBRTextureSet;
@@ -85,108 +86,208 @@ function createRangerHullTextures(maxAniso: number): PBRTextureSet {
   const [roughC, rough] = makeCanvas(size, size);
   const [metC, met] = makeCanvas(size, size);
   const heights = new Float32Array(size * size);
+  heights.fill(0.70);
 
-  col.fillStyle = '#c5cbd0';
+  // Warm weathered ivory-ceramic aerospace base (matches reference Interstellar Ranger!)
+  col.fillStyle = '#d4cfc4';
   col.fillRect(0, 0, size, size);
-  rough.fillStyle = '#787878';
+  // Gritty matte-satin weathered ceramic baseline roughness (0.72..0.92, NEVER glossy bathroom tile!)
+  rough.fillStyle = '#c8c8c8';
   rough.fillRect(0, 0, size, size);
-  met.fillStyle = '#424242';
+  met.fillStyle = '#242424';
   met.fillRect(0, 0, size, size);
 
-  const gridX = 8;
-  const gridY = 12;
-  const cellW = size / gridX;
-  const cellH = size / gridY;
+  // Large realistic aerospace fuselage skin plates (fewer rows -> big sleek plates, NOT tiny bricks!)
+  const rows = 6;
+  const rowH = size / rows;
+  const panelRects: Array<{ x: number; y: number; w: number; h: number }> = [];
 
-  for (let gy = 0; gy < gridY; gy++) {
-    for (let gx = 0; gx < gridX; gx++) {
-      const shade = rng.range(188, 206); // subtle cohesive aerospace ceramic tone (no checkerboard!)
-      const warm = rng.range(-3, 3);
-      const x = gx * cellW;
-      const y = gy * cellH;
-      col.fillStyle = `rgb(${Math.round(shade + warm)}, ${Math.round(shade + 1)}, ${Math.round(shade + 3)})`;
-      col.fillRect(x + 2, y + 2, cellW - 4, cellH - 4);
-
-      const rVal = Math.round(rng.range(118, 178)); // prevent mirror blowout flares!
-      rough.fillStyle = `rgb(${rVal},${rVal},${rVal})`;
-      rough.fillRect(x + 2, y + 2, cellW - 4, cellH - 4);
-
-      if (rng.next() < 0.12) {
-        col.fillStyle = `rgb(${Math.round(shade - 18)}, ${Math.round(shade - 16)}, ${Math.round(shade - 14)})`;
-        col.fillRect(x + 12, y + 12, cellW - 24, cellH - 24);
-        met.fillStyle = '#5c5c5c';
-        met.fillRect(x + 12, y + 12, cellW - 24, cellH - 24);
-      }
-
-      // Airflow-aligned atmospheric reentry soot & rain streaks
-      for (let s = 0; s < 10; s++) {
-        const sx = x + rng.range(6, cellW - 6);
-        const sw = rng.range(3, 18);
-        const sh = rng.range(cellH * 0.25, cellH * 0.96);
-        const grad = col.createLinearGradient(0, y + 2, 0, y + sh);
-        grad.addColorStop(0, `rgba(48, 52, 56, ${rng.range(0.06, 0.22)})`);
-        grad.addColorStop(1, 'rgba(48, 52, 56, 0)');
-        col.fillStyle = grad;
-        col.fillRect(sx, y + 2, sw, sh);
-      }
-
-      if (rng.next() < 0.20) {
-        col.fillStyle = 'rgba(42, 46, 50, 0.42)';
-        col.fillRect(x + 18, y + cellH - 26, 40, 5);
-        col.fillStyle = 'rgba(186, 134, 38, 0.52)';
-        col.fillRect(x + 18, y + cellH - 35, 16, 5);
-      }
+  for (let r = 0; r < rows; r++) {
+    const y = Math.round(r * rowH);
+    const h = Math.round((r + 1) * rowH) - y;
+    let x = 0;
+    const stagger = (r % 2) * 190;
+    let colIdx = 0;
+    while (x < size) {
+      const baseW = colIdx === 0 && stagger > 0 ? stagger : Math.round(rng.range(360, 620));
+      const w = Math.min(baseW, size - x);
+      panelRects.push({ x, y, w, h });
+      x += w;
+      colIdx++;
     }
   }
 
-  col.strokeStyle = 'rgba(46, 51, 56, 0.28)';
-  col.lineWidth = 2;
-  rough.strokeStyle = 'rgb(225,225,225)';
-  rough.lineWidth = 4;
-  for (let i = 0; i <= gridX; i++) {
-    const x = i * cellW;
-    col.beginPath(); col.moveTo(x, 0); col.lineTo(x, size); col.stroke();
-    rough.beginPath(); rough.moveTo(x, 0); rough.lineTo(x, size); rough.stroke();
-  }
-  for (let j = 0; j <= gridY; j++) {
-    const y = j * cellH;
-    col.beginPath(); col.moveTo(0, y); col.lineTo(size, y); col.stroke();
-    rough.beginPath(); rough.moveTo(0, y); rough.lineTo(size, y); rough.stroke();
-  }
+  for (const p of panelRects) {
+    const shade = rng.range(198, 224);
+    const warm = rng.range(2, 8);
+    const isDarkAlloy = rng.next() < 0.08;
+    const isScorched = rng.next() < 0.14;
+    const baseR = isDarkAlloy ? shade - 36 : isScorched ? shade - 14 : shade + warm;
+    const baseG = isDarkAlloy ? shade - 34 : isScorched ? shade - 17 : shade + warm * 0.65;
+    const baseB = isDarkAlloy ? shade - 30 : isScorched ? shade - 24 : shade - 4;
 
-  // Fast heightfield calculation (sample noise sparsely for snappy startup!)
-  for (let y = 0; y < size; y++) {
-    const ly = y % cellH;
-    const seamY = ly < 3.5 || ly > cellH - 3.5;
-    const bevY = ly < 7.5 || ly > cellH - 7.5;
-    for (let x = 0; x < size; x++) {
-      const lx = x % cellW;
-      const seam = seamY || lx < 3.5 || lx > cellW - 3.5;
-      const bev = !seam && (bevY || lx < 7.5 || lx > cellW - 7.5);
-      let h = 0.68 + ((Math.sin(x * 0.04) * Math.cos(y * 0.04)) * 0.03);
-      if (seam) h = 0.1;
-      else if (bev) h -= 0.09;
-      heights[y * size + x] = h;
+    // Subtle directional panel weathering gradient (reentry heat & oxidation)
+    const pGrad = col.createLinearGradient(p.x, p.y, p.x + p.w, p.y + p.h);
+    pGrad.addColorStop(0, `rgb(${Math.round(baseR + 5)}, ${Math.round(baseG + 5)}, ${Math.round(baseB + 3)})`);
+    pGrad.addColorStop(1, `rgb(${Math.round(baseR - 11)}, ${Math.round(baseG - 12)}, ${Math.round(baseB - 13)})`);
+    col.fillStyle = pGrad;
+    col.fillRect(p.x + 1, p.y + 1, p.w - 2, p.h - 2);
+
+    // Matte gritty ceramic vs slightly more metallic alloy hatch roughness
+    const rv = Math.round(isDarkAlloy ? rng.range(135, 185) : rng.range(178, 232));
+    rough.fillStyle = `rgb(${rv},${rv},${rv})`;
+    rough.fillRect(p.x + 1, p.y + 1, p.w - 2, p.h - 2);
+
+    const mv = isDarkAlloy ? Math.round(rng.range(105, 155)) : Math.round(rng.range(18, 48));
+    met.fillStyle = `rgb(${mv},${mv},${mv})`;
+    met.fillRect(p.x + 1, p.y + 1, p.w - 2, p.h - 2);
+
+    // Crisp thin aerospace panel seam groove + subtle edge patina (NO thick brick mortar!)
+    col.strokeStyle = 'rgba(28, 30, 32, 0.56)';
+    col.lineWidth = 2.5;
+    col.strokeRect(p.x + 1.5, p.y + 1.5, p.w - 3, p.h - 3);
+    col.strokeStyle = 'rgba(48, 44, 38, 0.16)';
+    col.lineWidth = 8;
+    col.strokeRect(p.x + 5, p.y + 5, p.w - 10, p.h - 10);
+
+    // Chipped paint edge-wear exposing bare worn titanium/primer along panel lips!
+    const chipCount = Math.floor(rng.range(6, 16));
+    for (let ch = 0; ch < chipCount; ch++) {
+      const edgeSide = Math.floor(rng.range(0, 4));
+      const cx = edgeSide < 2 ? p.x + rng.range(6, Math.max(8, p.w - 6)) : (edgeSide === 2 ? p.x + 4 : p.x + p.w - 8);
+      const cy = edgeSide >= 2 ? p.y + rng.range(6, Math.max(8, p.h - 6)) : (edgeSide === 0 ? p.y + 4 : p.y + p.h - 8);
+      const cw = rng.range(4, 18);
+      const chh = rng.range(2, 7);
+      col.fillStyle = rng.next() < 0.55 ? 'rgba(46, 48, 50, 0.65)' : 'rgba(135, 140, 144, 0.55)';
+      col.fillRect(cx, cy, cw, chh);
+      met.fillStyle = 'rgba(195,195,195,0.75)';
+      met.fillRect(cx, cy, cw, chh);
+      rough.fillStyle = 'rgba(95,95,95,0.75)';
+      rough.fillRect(cx, cy, cw, chh);
     }
-  }
 
-  // Countersunk fastener rivets
-  for (let gy = 0; gy < gridY; gy++) {
-    for (let gx = 0; gx < gridX; gx++) {
-      const x0 = gx * cellW;
-      const y0 = gy * cellH;
-      for (let k = 0.1; k <= 0.91; k += 0.2) {
-        const rx = Math.round(x0 + k * cellW);
-        for (const ry of [Math.round(y0 + 11), Math.round(y0 + cellH - 11)]) {
-          col.fillStyle = 'rgba(54, 60, 66, 0.55)';
-          col.beginPath(); col.arc(rx, ry, 2.4, 0, Math.PI * 2); col.fill();
-          heights[ry * size + rx] = 0.22;
+    // Heavy atmospheric reentry scorching, soot & salt-rain oil streaks bleeding off seams!
+    const streakCount = Math.floor(rng.range(10, 22));
+    for (let s = 0; s < streakCount; s++) {
+      const sx = p.x + rng.range(5, Math.max(8, p.w - 5));
+      const sw = rng.range(3, 24);
+      const sh = rng.range(p.h * 0.25, p.h * 0.96);
+      const isRusty = rng.next() < 0.28;
+      const grad = col.createLinearGradient(0, p.y + 2, 0, p.y + sh);
+      grad.addColorStop(0, isRusty ? `rgba(68, 52, 38, ${rng.range(0.14, 0.34)})` : `rgba(26, 28, 30, ${rng.range(0.12, 0.36)})`);
+      grad.addColorStop(0.45, `rgba(42, 42, 40, ${rng.range(0.05, 0.16)})`);
+      grad.addColorStop(1, 'rgba(42, 42, 40, 0)');
+      col.fillStyle = grad;
+      col.fillRect(sx, p.y + 2, sw, sh);
+
+      // Soot streaks are very matte
+      rough.fillStyle = `rgba(242,242,242,${rng.range(0.18, 0.38)})`;
+      rough.fillRect(sx, p.y + 2, sw, sh * 0.8);
+    }
+
+    // Fine abrasive scuff scratches exposing dark primer & raw brushed alloy
+    for (let sc = 0; sc < 10; sc++) {
+      const x1 = p.x + rng.range(8, Math.max(10, p.w - 8));
+      const y1 = p.y + rng.range(8, Math.max(10, p.h - 8));
+      const ang = rng.range(-0.45, 0.45);
+      const len = rng.range(10, 52);
+      const darkScratch = rng.next() < 0.5;
+      col.strokeStyle = darkScratch ? `rgba(34, 36, 38, ${rng.range(0.18, 0.42)})` : `rgba(218, 216, 210, ${rng.range(0.18, 0.38)})`;
+      col.lineWidth = rng.range(0.8, 2.2);
+      col.beginPath();
+      col.moveTo(x1, y1);
+      col.lineTo(x1 + Math.cos(ang) * len, y1 + Math.sin(ang) * len);
+      col.stroke();
+      met.strokeStyle = 'rgba(210,210,210,0.55)';
+      met.beginPath();
+      met.moveTo(x1, y1);
+      met.lineTo(x1 + Math.cos(ang) * len, y1 + Math.sin(ang) * len);
+      met.stroke();
+    }
+
+    // Aerospace maintenance stencils, inspection hatch outlines & technical markings
+    if (rng.next() < 0.30 && p.w > 170) {
+      col.fillStyle = 'rgba(28, 32, 36, 0.58)';
+      col.fillRect(p.x + 18, p.y + p.h - 24, 42, 4);
+      col.fillRect(p.x + 18, p.y + p.h - 17, 24, 3);
+      col.fillStyle = 'rgba(178, 122, 34, 0.62)';
+      col.fillRect(p.x + 18, p.y + p.h - 33, 18, 4);
+    }
+
+    // Write recessed panel seam grooves, bevels & gritty ceramic micro-pitting into heightfield!
+    const x0 = Math.max(0, p.x);
+    const y0 = Math.max(0, p.y);
+    const x1 = Math.min(size, p.x + p.w);
+    const y1 = Math.min(size, p.y + p.h);
+    const panelH = 0.68 + rng.range(-0.04, 0.04);
+    for (let py = y0; py < y1; py++) {
+      const dy = Math.min(py - y0, y1 - 1 - py);
+      for (let px = x0; px < x1; px++) {
+        const dx = Math.min(px - x0, x1 - 1 - px);
+        const edge = Math.min(dx, dy);
+        // Coarse grit + pitted ceramic micro-roughness (breaks up clean specular reflections!)
+        const micro =
+          Math.sin(px * 0.27 + py * 0.13) * 0.018 +
+          Math.cos(px * 0.61 - py * 0.53) * 0.014 +
+          ((Math.sin(px * 12.9898 + py * 78.233) * 43758.5453) % 1) * 0.016;
+        let h = panelH + micro;
+        if (edge < 3) h = 0.06;
+        else if (edge < 7) h -= 0.12 * (1 - (edge - 3) / 4);
+        heights[py * size + px] = h;
+      }
+    }
+
+    // Crisp countersunk aerospace fasteners + oil-grime streak underneath each rivet!
+    const step = 44;
+    for (let rx = p.x + 16; rx < p.x + p.w - 14; rx += step) {
+      for (const ry of [p.y + 11, p.y + p.h - 11]) {
+        if (rx >= 3 && rx < size - 3 && ry >= 3 && ry < size - 3) {
+          col.fillStyle = 'rgba(28, 30, 32, 0.72)';
+          col.beginPath(); col.arc(rx, ry, 2.5, 0, Math.PI * 2); col.fill();
+          if (rng.next() < 0.45) {
+            col.fillStyle = 'rgba(34, 34, 32, 0.24)';
+            col.fillRect(rx - 1.5, ry + 2, 3, rng.range(8, 28));
+          }
+          heights[ry * size + rx] = 0.18;
+          heights[ry * size + rx + 1] = 0.30;
+          heights[(ry + 1) * size + rx] = 0.30;
         }
       }
     }
   }
 
-  const normC = heightToNormalCanvas(heights, size, 3.8);
+  // Heavy macro atmospheric weathering, salt-spray crusts & reentry soot blotches across entire hull
+  for (let i = 0; i < 140; i++) {
+    const cx = rng.range(0, size);
+    const cy = rng.range(0, size);
+    const rad = rng.range(45, 230);
+    const g = col.createRadialGradient(cx, cy, 0, cx, cy, rad);
+    const dark = rng.next() < 0.72;
+    g.addColorStop(0, dark ? `rgba(32,33,31,${rng.range(0.05, 0.17)})` : `rgba(218,214,204,${rng.range(0.03, 0.09)})`);
+    g.addColorStop(1, 'rgba(0,0,0,0)');
+    col.fillStyle = g;
+    col.fillRect(cx - rad, cy - rad, rad * 2, rad * 2);
+
+    if (dark) {
+      const rg = rough.createRadialGradient(cx, cy, 0, cx, cy, rad);
+      rg.addColorStop(0, 'rgba(245,245,245,0.22)');
+      rg.addColorStop(1, 'rgba(245,245,245,0)');
+      rough.fillStyle = rg;
+      rough.fillRect(cx - rad, cy - rad, rad * 2, rad * 2);
+    }
+  }
+
+  // Fine speckled surface grit pass (salt flecks + micro-pitting)
+  for (let i = 0; i < 4500; i++) {
+    const gx = rng.range(0, size);
+    const gy = rng.range(0, size);
+    const gs = rng.range(1, 3.2);
+    const dark = rng.next() < 0.68;
+    col.fillStyle = dark ? `rgba(26,28,28,${rng.range(0.10, 0.28)})` : `rgba(224,220,210,${rng.range(0.08, 0.22)})`;
+    col.fillRect(gx, gy, gs, gs);
+  }
+
+  const normC = heightToNormalCanvas(heights, size, 5.4);
   return {
     map: configureTex(colC, { srgb: true, repeat: [1.0, 1.0], maxAniso }),
     normalMap: configureTex(normC, { repeat: [1.0, 1.0], maxAniso }),
@@ -196,36 +297,56 @@ function createRangerHullTextures(maxAniso: number): PBRTextureSet {
 }
 
 function createRangerMarkingTexture(maxAniso: number): THREE.CanvasTexture {
-  const [c, ctx] = makeCanvas(1024, 256);
-  ctx.clearRect(0, 0, 1024, 256);
+  const [c, ctx] = makeCanvas(1024, 320);
+  ctx.clearRect(0, 0, 1024, 320);
 
-  // Clean NASA/Endurance dark charcoal decal bar
-  ctx.fillStyle = 'rgba(28, 34, 40, 0.92)';
-  ctx.fillRect(32, 34, 62, 6);
-  ctx.fillRect(32, 46, 26, 6);
+  // Reference-inspired weathered NASA circular mission badge on left
+  ctx.save();
+  ctx.translate(110, 152);
+  ctx.fillStyle = 'rgba(24, 58, 118, 0.88)';
+  ctx.beginPath();
+  ctx.arc(0, 0, 62, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(218, 214, 206, 0.72)';
+  ctx.lineWidth = 4;
+  ctx.stroke();
+  // Red orbital chevron swoop
+  ctx.strokeStyle = 'rgba(196, 52, 42, 0.90)';
+  ctx.lineWidth = 7;
+  ctx.beginPath();
+  ctx.moveTo(-48, 22);
+  ctx.quadraticCurveTo(4, -38, 52, -16);
+  ctx.stroke();
+  ctx.fillStyle = 'rgba(232, 228, 220, 0.92)';
+  ctx.font = '700 26px "Helvetica Neue", Arial, sans-serif';
+  ctx.textAlign = 'center';
+  ctx.fillText('NASA', 0, 10);
+  ctx.restore();
 
-  ctx.fillStyle = 'rgba(24, 29, 34, 0.9)';
-  ctx.font = '700 84px "Helvetica Neue", Arial, sans-serif';
-  ctx.letterSpacing = '8px';
-  ctx.fillText('RANGER', 30, 148);
+  // Technical stencil header bar + bold weathered "01" (matching reference flank marking!)
+  ctx.fillStyle = 'rgba(24, 27, 30, 0.88)';
+  ctx.font = '700 38px "SF Mono", "Menlo", monospace';
+  ctx.fillText('RANGER // SSTO', 208, 112);
 
-  ctx.fillStyle = '#c84b31';
-  ctx.fillRect(465, 82, 16, 68);
+  ctx.fillStyle = 'rgba(20, 23, 26, 0.92)';
+  ctx.font = '800 132px "Helvetica Neue", Arial, sans-serif';
+  ctx.fillText('01', 204, 236);
 
-  ctx.fillStyle = 'rgba(28, 34, 40, 0.9)';
-  ctx.font = '700 84px "SF Mono", "Menlo", monospace';
-  ctx.fillText('01', 500, 148);
+  ctx.fillStyle = 'rgba(176, 56, 38, 0.88)';
+  ctx.fillRect(382, 134, 14, 102);
 
-  ctx.fillStyle = 'rgba(42, 48, 54, 0.78)';
-  ctx.font = '600 22px "SF Mono", "Menlo", monospace';
-  ctx.fillText('ENDURANCE RECON  //  SSTO-V4', 34, 196);
+  ctx.fillStyle = 'rgba(34, 38, 42, 0.80)';
+  ctx.font = '700 24px "SF Mono", "Menlo", monospace';
+  ctx.fillText('ENDURANCE RECON', 418, 168);
+  ctx.fillText('NO STEP // RCS VENT', 418, 204);
+  ctx.fillRect(418, 220, 280, 5);
 
-  // Subtle distress scratches removing paint
+  // Heavy paint chipping & weather erosion scratches so stencil looks painted on old hull!
   const rng = new SeededRandom(808);
   ctx.globalCompositeOperation = 'destination-out';
-  for (let i = 0; i < 42; i++) {
-    ctx.fillStyle = `rgba(0,0,0,${rng.range(0.1, 0.35)})`;
-    ctx.fillRect(rng.range(0, 1024), rng.range(40, 220), rng.range(2, 24), rng.range(1, 3));
+  for (let i = 0; i < 160; i++) {
+    ctx.fillStyle = `rgba(0,0,0,${rng.range(0.15, 0.58)})`;
+    ctx.fillRect(rng.range(30, 760), rng.range(50, 270), rng.range(2, 26), rng.range(1, 5));
   }
   ctx.globalCompositeOperation = 'source-over';
 
@@ -308,26 +429,37 @@ function createSuitFabricTextures(maxAniso: number): PBRTextureSet {
 
   for (let y = 0; y < size; y++) {
     for (let x = 0; x < size; x++) {
-      // Heavy ripstop canvas micro-weave
-      const wx = Math.sin((x / 4) * Math.PI * 2);
-      const wy = Math.sin((y / 4) * Math.PI * 2);
-      const weave = 0.5 + 0.25 * wx * wy + 0.12 * Math.sin((x + y) * 0.78);
-      const ripstop = (x % 32 < 2 || y % 32 < 2) ? 0.22 : 0;
-      const macro = tileableFbm(x / size, y / size, 6, 3, 73);
-      const crease = Math.abs(Math.sin((x * 0.028 + macro * 1.9) * Math.PI)) * 0.14;
+      // Heavy tactile Interstellar NASA Orthofabric / Nomex ripstop canvas weave + crisp micro-creases!
+      const twill = 0.5 + 0.38 * Math.sin((x * 0.92 + y * 0.92) * 1.45) * Math.cos((x - y) * 0.52);
+      const yarnCross = 0.5 + 0.34 * Math.sin(x * 1.32) * Math.sin(y * 1.32);
+      const ripThread = (x % 28 < 2 || y % 28 < 2) ? 0.18 : 0.0;
+      const macro = tileableFbm(x / size, y / size, 5, 4, 73);
+      const grime = tileableFbm(x / size, y / size, 12, 4, 19);
+      // Crisp multi-directional wrinkled canvas cloth micro-folds!
+      const foldWaveA = Math.sin((x * 0.015 + y * 0.028 + macro * 4.2) * Math.PI);
+      const foldWaveB = Math.sin((-x * 0.024 + y * 0.018 + grime * 3.5) * Math.PI);
+      const crease = (1.0 - Math.abs(foldWaveA)) * 0.28 + (1.0 - Math.abs(foldWaveB)) * 0.16;
+      const foldDark = Math.pow(Math.abs(foldWaveA), 2.4) * 20.0 + Math.pow(Math.abs(foldWaveB), 2.6) * 12.0;
 
-      const h = clamp(weave * 0.48 + ripstop + crease + macro * 0.25, 0, 1);
+      const h = clamp(twill * 0.30 + yarnCross * 0.20 + ripThread + crease + macro * 0.18, 0, 1);
       heights[y * size + x] = h;
 
-      // Utilitarian off-white/pale-grey with slight lived-in dirt
-      const base = 200 + (macro - 0.5) * 34 - (ripstop > 0 ? 12 : 0) + (rng.next() - 0.5) * 6;
+      // Grounded lived-in warm stone-ivory heavy canvas (higher contrast in micro-creases!)
+      const base =
+        196
+        + (macro - 0.5) * 34
+        + (grime - 0.5) * 24
+        - foldDark
+        - ripThread * 22
+        + (rng.next() - 0.5) * 9;
       const o = (y * size + x) * 4;
-      colImg.data[o] = clamp(base + 3, 0, 255);
-      colImg.data[o + 1] = clamp(base + 1, 0, 255);
-      colImg.data[o + 2] = clamp(base - 4, 0, 255);
+      colImg.data[o] = clamp(base + 5, 0, 255);
+      colImg.data[o + 1] = clamp(base + 2, 0, 255);
+      colImg.data[o + 2] = clamp(base - 8, 0, 255);
       colImg.data[o + 3] = 255;
 
-      const rv = clamp(210 - ripstop * 60 + (macro - 0.5) * 35, 145, 250);
+      // Dead-matte heavy woven canvas (0.91..1.00 roughness — ZERO plastic specular glare!)
+      const rv = clamp(244 - ripThread * 12 + (macro - 0.5) * 18 + (grime - 0.5) * 12, 230, 255);
       roughImg.data[o] = rv;
       roughImg.data[o + 1] = rv;
       roughImg.data[o + 2] = rv;
@@ -337,20 +469,33 @@ function createSuitFabricTextures(maxAniso: number): PBRTextureSet {
   col.putImageData(colImg, 0, 0);
   rough.putImageData(roughImg, 0, 0);
 
-  // Add subtle panel stitching lines
-  col.strokeStyle = 'rgba(105, 108, 112, 0.58)';
-  col.lineWidth = 2;
-  col.setLineDash([7, 4]);
-  for (const p of [128, 256, 384, 640, 896]) {
+  // Subtle dusty/oil patina blotches for lived-in field expedition feel
+  for (let i = 0; i < 48; i++) {
+    const cx = rng.range(0, size);
+    const cy = rng.range(0, size);
+    const rad = rng.range(30, 135);
+    const g = col.createRadialGradient(cx, cy, 0, cx, cy, rad);
+    g.addColorStop(0, `rgba(62, 58, 50, ${rng.range(0.05, 0.15)})`);
+    g.addColorStop(1, 'rgba(62, 58, 50, 0)');
+    col.fillStyle = g;
+    col.fillRect(cx - rad, cy - rad, rad * 2, rad * 2);
+  }
+
+  // Heavy double-needle pressure-suit tailored seam stitching
+  col.strokeStyle = 'rgba(72, 70, 64, 0.42)';
+  col.lineWidth = 2.0;
+  col.setLineDash([6, 4]);
+  for (const p of [256, 768]) {
     col.beginPath(); col.moveTo(0, p); col.lineTo(size, p); col.stroke();
+    col.beginPath(); col.moveTo(0, p + 6); col.lineTo(size, p + 6); col.stroke();
   }
   col.setLineDash([]);
 
-  const normC = heightToNormalCanvas(heights, size, 3.6);
+  const normC = heightToNormalCanvas(heights, size, 5.8);
   return {
-    map: configureTex(colC, { srgb: true, repeat: [2, 2], maxAniso }),
-    normalMap: configureTex(normC, { repeat: [2, 2], maxAniso }),
-    roughnessMap: configureTex(roughC, { repeat: [2, 2], maxAniso }),
+    map: configureTex(colC, { srgb: true, repeat: [3.2, 3.2], maxAniso }),
+    normalMap: configureTex(normC, { repeat: [3.2, 3.2], maxAniso }),
+    roughnessMap: configureTex(roughC, { repeat: [3.2, 3.2], maxAniso }),
   };
 }
 
@@ -481,6 +626,65 @@ function createSuitCarbonTextures(maxAniso: number): PBRTextureSet {
     map: configureTex(colC, { srgb: true, repeat: [3, 3], maxAniso }),
     normalMap: configureTex(normC, { repeat: [3, 3], maxAniso }),
     roughnessMap: configureTex(roughC, { repeat: [3, 3], maxAniso }),
+  };
+}
+
+function createCompositeScuffTextures(maxAniso: number): PBRTextureSet {
+  const size = 512;
+  const rng = new SeededRandom(515);
+  const [colC, col] = makeCanvas(size, size);
+  const [roughC, rough] = makeCanvas(size, size);
+  const heights = new Float32Array(size * size);
+
+  const img = col.createImageData(size, size);
+  const rImg = rough.createImageData(size, size);
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      const u = x / size;
+      const v = y / size;
+      const macro = tileableFbm(u, v, 5, 4, 31);
+      const micro = tileableFbm(u, v, 18, 3, 67);
+      const grain = (rng.next() - 0.5) * 0.10;
+      const h = clamp(0.5 + (macro - 0.5) * 0.25 + (micro - 0.5) * 0.18 + grain, 0, 1);
+      heights[y * size + x] = h;
+
+      // Clean grid-free weathered aerospace fiberglass / matte composite patina!
+      const base = 220 + (macro - 0.5) * 26 + (micro - 0.5) * 16 + grain * 18;
+      const o = (y * size + x) * 4;
+      img.data[o] = clamp(base + 3, 0, 255);
+      img.data[o + 1] = clamp(base + 1, 0, 255);
+      img.data[o + 2] = clamp(base - 4, 0, 255);
+      img.data[o + 3] = 255;
+
+      const rv = clamp(168 + (macro - 0.5) * 48 + (micro - 0.5) * 26, 118, 236);
+      rImg.data[o] = rv;
+      rImg.data[o + 1] = rv;
+      rImg.data[o + 2] = rv;
+      rImg.data[o + 3] = 255;
+    }
+  }
+  col.putImageData(img, 0, 0);
+  rough.putImageData(rImg, 0, 0);
+
+  // Subtle fine scuff marks & soft weathering smudges (NO panel grid!)
+  for (let i = 0; i < 65; i++) {
+    const x1 = rng.range(0, size);
+    const y1 = rng.range(0, size);
+    const ang = rng.range(0, Math.PI * 2);
+    const len = rng.range(6, 26);
+    col.strokeStyle = rng.next() < 0.65 ? `rgba(60, 62, 64, ${rng.range(0.08, 0.22)})` : `rgba(240, 238, 232, ${rng.range(0.08, 0.18)})`;
+    col.lineWidth = rng.range(0.6, 1.5);
+    col.beginPath();
+    col.moveTo(x1, y1);
+    col.lineTo(x1 + Math.cos(ang) * len, y1 + Math.sin(ang) * len);
+    col.stroke();
+  }
+
+  const normC = heightToNormalCanvas(heights, size, 1.8);
+  return {
+    map: configureTex(colC, { srgb: true, repeat: [1.5, 1.5], maxAniso }),
+    normalMap: configureTex(normC, { repeat: [1.5, 1.5], maxAniso }),
+    roughnessMap: configureTex(roughC, { repeat: [1.5, 1.5], maxAniso }),
   };
 }
 
@@ -672,6 +876,7 @@ export function createTextureLibrary(maxAniso: number): TextureLibrary {
   const heatTiles = createHeatTileTextures(aniso);
   const suitFabric = createSuitFabricTextures(aniso);
   const suitCarbon = createSuitCarbonTextures(aniso);
+  const compositeScuff = createCompositeScuffTextures(aniso);
   const gloveGrip = createGloveGripTextures(aniso);
   const chronoDisplay = createChronoDisplayTexture(aniso);
   const seabed = createSeabedTextures(aniso);
@@ -688,6 +893,7 @@ export function createTextureLibrary(maxAniso: number): TextureLibrary {
     heatTiles.map, heatTiles.normalMap, heatTiles.roughnessMap,
     suitFabric.map, suitFabric.normalMap, suitFabric.roughnessMap,
     suitCarbon.map, suitCarbon.normalMap, suitCarbon.roughnessMap,
+    compositeScuff.map, compositeScuff.normalMap, compositeScuff.roughnessMap,
     gloveGrip.map, gloveGrip.normalMap, gloveGrip.roughnessMap,
     chronoDisplay,
     seabed.map, seabed.normalMap, seabed.roughnessMap,
@@ -701,6 +907,7 @@ export function createTextureLibrary(maxAniso: number): TextureLibrary {
     heatTiles,
     suitFabric,
     suitCarbon,
+    compositeScuff,
     gloveGrip,
     chronoDisplay,
     seabed,

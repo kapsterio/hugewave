@@ -59,7 +59,8 @@ export class CameraController {
     launchProgress: number,
     moveSpeed = 0,
     gaitPhase = 0,
-    isBracing = false
+    isBracing = false,
+    isRepairing = false
   ): void {
     if (this.overridePos && this.overrideLook) {
       this.camera.position.copy(this.overridePos);
@@ -85,28 +86,26 @@ export class CameraController {
       desiredLook.set(playerPos.x, 95, waveZ - 35);
       this.addShake(0.28);
     } else if (this.firstPerson) {
-      // Authentic 1.3G wading first-person head-bob + lateral shift + breathing sway!
+      // Rock-steady AAA first-person EVA camera: zero jarring world bounce or horizon tilt!
+      // Subtle organic wading weight is expressed through the first-person hands & audio,
+      // while the horizon stays steady to prevent motion sickness.
       const moveFactor = THREE.MathUtils.clamp(moveSpeed / 5.2, 0, 1);
-      const breathe = Math.sin(time * 1.45) * 0.008;
-      const bobY = Math.abs(Math.cos(gaitPhase)) * 0.044 * moveFactor + breathe;
-      const swayLocalX = -Math.sin(gaitPhase) * 0.032 * moveFactor;
+      const breathe = Math.sin(time * 1.35) * 0.004;
+      const microStepY = Math.sin(gaitPhase * 2.0) * 0.0045 * moveFactor;
+      const swayLocalX = -Math.sin(gaitPhase) * 0.006 * moveFactor;
       const rightX = Math.cos(this.yaw);
       const rightZ = -Math.sin(this.yaw);
 
-      const braceDrop = isBracing ? -0.24 : 0.0;
+      const crouchDrop = isBracing ? -0.18 : isRepairing ? -0.14 : 0.0;
       desiredPos.set(
-        playerPos.x + rightX * swayLocalX - Math.sin(this.yaw) * 0.20,
-        playerPos.y + 1.62 + bobY + braceDrop,
-        playerPos.z + rightZ * swayLocalX - Math.cos(this.yaw) * 0.20
+        playerPos.x + rightX * swayLocalX - Math.sin(this.yaw) * 0.13,
+        playerPos.y + 1.66 + microStepY + breathe + crouchDrop,
+        playerPos.z + rightZ * swayLocalX - Math.cos(this.yaw) * 0.13
       );
-      const fx = -Math.sin(this.yaw) * Math.cos(this.pitch);
-      const fy = -Math.sin(this.pitch);
-      const fz = -Math.cos(this.yaw) * Math.cos(this.pitch);
-      desiredLook.copy(desiredPos).add(new THREE.Vector3(fx * 12, fy * 12, fz * 12));
-      desiredRoll = Math.sin(gaitPhase) * 0.016 * moveFactor;
+      desiredRoll = 0;
 
-      if (waveShadow > 0.08) {
-        this.shakeIntensity = Math.max(this.shakeIntensity, waveShadow * 0.18);
+      if (waveShadow > 0.12) {
+        this.shakeIntensity = Math.max(this.shakeIntensity, (waveShadow - 0.12) * 0.09);
       }
     } else {
       const horiz = Math.cos(this.pitch) * this.distance;
@@ -123,28 +122,48 @@ export class CameraController {
         playerPos.y + 1.48,
         playerPos.z + shoulderZ * 0.4 - Math.cos(this.yaw) * 3.0
       );
-      if (waveShadow > 0.08) {
-        this.shakeIntensity = Math.max(this.shakeIntensity, waveShadow * 0.16);
+      if (waveShadow > 0.12) {
+        this.shakeIntensity = Math.max(this.shakeIntensity, (waveShadow - 0.12) * 0.10);
       }
     }
 
-    const smoothRate = phase === 'title' ? 3.5 : phase === 'launching' ? 6.0 : this.firstPerson ? 26.0 : 11.0;
+    const smoothRate = phase === 'title' ? 3.5 : phase === 'launching' ? 6.0 : this.firstPerson ? 24.0 : 11.0;
     this.smoothPos.lerp(desiredPos, Math.min(1, dt * smoothRate));
-    this.smoothLook.lerp(desiredLook, Math.min(1, dt * (smoothRate + 4.0)));
-    this.rollSmooth = THREE.MathUtils.lerp(this.rollSmooth, desiredRoll, Math.min(1, dt * 10));
-
     if (this.smoothPos.y < 0.48) this.smoothPos.y = 0.48;
 
-    this.shakeIntensity = Math.max(0, this.shakeIntensity - dt * 1.8);
-    const sAmt = this.shakeIntensity * (this.firstPerson ? 0.16 : 0.28);
+    this.shakeIntensity = Math.max(0, this.shakeIntensity - dt * 2.2);
+    const sAmt = this.shakeIntensity * (this.firstPerson ? 0.08 : 0.18);
+    // Smooth low-frequency rumble instead of random per-frame white noise jitter
+    const shakeX = Math.sin(time * 31.7) * sAmt;
+    const shakeY = Math.cos(time * 27.3) * sAmt * 0.65;
+    const shakeZ = Math.sin(time * 23.9) * sAmt * 0.5;
+
     this.camera.position.set(
-      this.smoothPos.x + (Math.random() - 0.5) * sAmt,
-      this.smoothPos.y + (Math.random() - 0.5) * sAmt,
-      this.smoothPos.z + (Math.random() - 0.5) * sAmt
+      this.smoothPos.x + shakeX,
+      this.smoothPos.y + shakeY,
+      this.smoothPos.z + shakeZ
     );
-    this.camera.lookAt(this.smoothLook);
-    if (Math.abs(this.rollSmooth) > 0.0001) {
-      this.camera.rotateZ(this.rollSmooth);
+
+    if (phase === 'playing' && this.firstPerson) {
+      // Exact orientation directly from yaw/pitch — ZERO pos/look lerp desync or vertical horizon drift!
+      const fx = -Math.sin(this.yaw) * Math.cos(this.pitch);
+      const fy = -Math.sin(this.pitch);
+      const fz = -Math.cos(this.yaw) * Math.cos(this.pitch);
+      this.smoothLook.set(
+        this.camera.position.x + fx * 12,
+        this.camera.position.y + fy * 12,
+        this.camera.position.z + fz * 12
+      );
+      this.camera.up.set(0, 1, 0);
+      this.camera.lookAt(this.smoothLook);
+    } else {
+      this.smoothLook.lerp(desiredLook, Math.min(1, dt * smoothRate));
+      this.rollSmooth = THREE.MathUtils.lerp(this.rollSmooth, desiredRoll, Math.min(1, dt * 10));
+      this.camera.up.set(0, 1, 0);
+      this.camera.lookAt(this.smoothLook);
+      if (Math.abs(this.rollSmooth) > 0.0001) {
+        this.camera.rotateZ(this.rollSmooth);
+      }
     }
   }
 }

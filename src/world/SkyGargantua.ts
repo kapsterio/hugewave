@@ -230,7 +230,9 @@ export class SkyGargantua {
   public async tryLoadHDRI(renderer: THREE.WebGLRenderer, url = '/env/overcast_ocean.hdr'): Promise<THREE.Texture | null> {
     try {
       const head = await fetch(url, { method: 'HEAD' });
-      if (!head.ok) return null;
+      const ct = head.headers.get('content-type') || '';
+      // Reject Vite SPA HTML fallback so RGBELoader never parses index.html!
+      if (!head.ok || ct.includes('text/html')) return null;
       const loader = new RGBELoader();
       const hdrTex = await loader.loadAsync(url);
       hdrTex.mapping = THREE.EquirectangularReflectionMapping;

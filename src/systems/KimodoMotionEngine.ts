@@ -129,14 +129,6 @@ export class KimodoMotionEngine {
   private activeClip: KimodoMotionClip | null = null;
   private clipTime = 0;
 
-  // Smoothly damped FP hand inertia states
-  private fpLagX = 0;
-  private fpLagY = 0;
-  private fpBobSmooth = 0;
-  private fpCarryBlend = 0;
-  private fpWeldBlend = 0;
-  private fpBraceBlend = 0;
-
   public loadKimodoClip(clip: KimodoMotionClip | null): void {
     this.activeClip = clip;
     this.clipTime = 0;
@@ -149,13 +141,6 @@ export class KimodoMotionEngine {
     }
     if (rig.bones.Hips) {
       rig.bones.Hips.position.copy(rig.restHipsPos);
-    }
-  }
-
-  private resetFPRest(rig: AstronautRig): void {
-    for (const [name, bone] of Object.entries(rig.fpBones)) {
-      const rq = rig.fpRestQuats[name];
-      if (rq) bone.quaternion.copy(rq);
     }
   }
 
@@ -187,6 +172,9 @@ export class KimodoMotionEngine {
   }
 
   public update(rig: AstronautRig, s: MotionInputState): void {
+    // Toggle unified right-hand plasma torch identically in 1P and 3P!
+    for (const tm of rig.welderTorchMeshes) tm.visible = s.isRepairing;
+
     // 1. Optional direct Kimodo offline clip playback override
     if (this.activeClip && this.activeClip.localRotations.length > 0 && !s.isRepairing) {
       this.clipTime += s.dt;
@@ -201,11 +189,10 @@ export class KimodoMotionEngine {
       }
       const rp = this.activeClip.rootPositions[frame];
       if (rp && rig.bones.Hips) rig.bones.Hips.position.set(rp[0], rp[1], rp[2]);
-      this.updateFirstPersonHands(rig, s);
       return;
     }
 
-    // 2. Real-time SOMA-77 decoupled kinematic manifold solver
+    // 2. Real-time SOMA-77 decoupled kinematic manifold solver (100% unified between 1P and 3P!)
     this.resetToRest(rig);
     const b = rig.bones;
     const speed = s.moveSpeed;
@@ -227,36 +214,27 @@ export class KimodoMotionEngine {
       if (b.LeftForeArm) rotateBoneInCharFrame(rig.root, b.LeftForeArm, AXIS_X, -0.85);
       if (b.RightArm) rotateBoneInCharFrame(rig.root, b.RightArm, AXIS_X, -0.65);
       if (b.RightForeArm) rotateBoneInCharFrame(rig.root, b.RightForeArm, AXIS_X, -0.70);
-    } else if (s.isBracing) {
-      // Wide magnetic-boot locked brace stance resisting incoming tidal bore wave!
-      const hipY = 0.76;
-      if (b.Hips) b.Hips.position.set(0, hipY, 0);
-      if (b.Spine1) rotateBoneInCharFrame(rig.root, b.Spine1, AXIS_X, 0.28);
-      if (b.Chest) rotateBoneInCharFrame(rig.root, b.Chest, AXIS_X, 0.16);
-      if (b.Head) rotateBoneInCharFrame(rig.root, b.Head, AXIS_X, -0.22);
-
-      solveSomaLegIK(rig.root, b.LeftLeg, b.LeftShin, b.LeftFoot, b.LeftToeBase, floorRelY - hipY, 0.24, 0);
-      solveSomaLegIK(rig.root, b.RightLeg, b.RightShin, b.RightFoot, b.RightToeBase, floorRelY - hipY, -0.22, 0);
-
-      if (b.LeftArm) rotateBoneInCharFrame(rig.root, b.LeftArm, AXIS_X, -1.15);
-      if (b.LeftForeArm) rotateBoneInCharFrame(rig.root, b.LeftForeArm, AXIS_X, -0.85);
-      if (b.RightArm) rotateBoneInCharFrame(rig.root, b.RightArm, AXIS_X, -0.65);
-      if (b.RightForeArm) rotateBoneInCharFrame(rig.root, b.RightForeArm, AXIS_X, -0.70);
     } else if (s.isRepairing) {
-      // Braced crouching welding stance
+      // Braced crouching welding stance (aiming real RightHand torch cleanly forward!)
       const hipY = 0.80;
       if (b.Hips) b.Hips.position.set(0, hipY, 0);
-      if (b.Spine1) rotateBoneInCharFrame(rig.root, b.Spine1, AXIS_X, 0.22);
-      if (b.Chest) rotateBoneInCharFrame(rig.root, b.Chest, AXIS_X, 0.14);
+      if (b.Spine1) rotateBoneInCharFrame(rig.root, b.Spine1, AXIS_X, 0.20);
+      if (b.Chest) rotateBoneInCharFrame(rig.root, b.Chest, AXIS_X, 0.12);
       if (b.Head) rotateBoneInCharFrame(rig.root, b.Head, AXIS_X, -0.18);
 
       solveSomaLegIK(rig.root, b.LeftLeg, b.LeftShin, b.LeftFoot, b.LeftToeBase, floorRelY - hipY, 0.22, 0);
       solveSomaLegIK(rig.root, b.RightLeg, b.RightShin, b.RightFoot, b.RightToeBase, floorRelY - hipY, -0.16, 0);
 
-      if (b.RightArm) rotateBoneInCharFrame(rig.root, b.RightArm, AXIS_X, -1.28 + Math.sin(s.time * 24) * 0.02);
-      if (b.RightForeArm) rotateBoneInCharFrame(rig.root, b.RightForeArm, AXIS_X, -0.35);
-      if (b.LeftArm) rotateBoneInCharFrame(rig.root, b.LeftArm, AXIS_X, -0.96);
-      if (b.LeftForeArm) rotateBoneInCharFrame(rig.root, b.LeftForeArm, AXIS_X, -0.68);
+      if (b.RightArm) {
+        rotateBoneInCharFrame(rig.root, b.RightArm, AXIS_X, -1.62 + Math.sin(s.time * 24) * 0.018);
+        rotateBoneInCharFrame(rig.root, b.RightArm, AXIS_Y, 0.24);
+      }
+      if (b.RightForeArm) rotateBoneInCharFrame(rig.root, b.RightForeArm, AXIS_X, -0.22);
+      if (b.LeftArm) {
+        rotateBoneInCharFrame(rig.root, b.LeftArm, AXIS_X, -1.18);
+        rotateBoneInCharFrame(rig.root, b.LeftArm, AXIS_Y, -0.18);
+      }
+      if (b.LeftForeArm) rotateBoneInCharFrame(rig.root, b.LeftForeArm, AXIS_X, -0.62);
     } else if (moveFactor > 0.04) {
       const pL = s.gaitPhase;
       const pR = s.gaitPhase + Math.PI;
@@ -399,9 +377,17 @@ export class KimodoMotionEngine {
       pinky: [0.58, 0.68, 0.38] as [number, number, number],
       thumb: [0.36, 0.34, 0.24] as [number, number, number],
     };
-    const pose = s.isCarrying ? carryGrip : relaxed;
-    this.applyFingerPose(b, 'Left', pose, breathe * 0.025);
-    this.applyFingerPose(b, 'Right', pose, breathe * 0.025);
+    const torchGripRight = {
+      index: [0.68, 0.85, 0.45] as [number, number, number],
+      middle: [0.78, 0.92, 0.55] as [number, number, number],
+      ring: [0.82, 0.96, 0.58] as [number, number, number],
+      pinky: [0.86, 0.98, 0.60] as [number, number, number],
+      thumb: [0.48, 0.42, 0.30] as [number, number, number],
+    };
+    const poseLeft = s.isCarrying ? carryGrip : relaxed;
+    const poseRight = s.isRepairing ? torchGripRight : s.isCarrying ? carryGrip : relaxed;
+    this.applyFingerPose(b, 'Left', poseLeft, breathe * 0.025);
+    this.applyFingerPose(b, 'Right', poseRight, breathe * 0.025);
 
     // Track live world positions for water wakes & gait telemetry assertions
     rig.root.updateMatrixWorld(true);
@@ -409,115 +395,5 @@ export class KimodoMotionEngine {
     if (b.RightFoot) b.RightFoot.getWorldPosition(rig.rightFootWorld);
     if (b.LeftHand) b.LeftHand.getWorldPosition(rig.leftHandWorld);
     if (b.RightHand) b.RightHand.getWorldPosition(rig.rightHandWorld);
-
-    // 3. Drive dedicated Hero First-Person EVA gloved hands rig
-    this.updateFirstPersonHands(rig, s);
-  }
-
-  private updateFirstPersonHands(rig: AstronautRig, s: MotionInputState): void {
-    this.resetFPRest(rig);
-    const fb = rig.fpBones;
-    const moveFactor = THREE.MathUtils.clamp(s.moveSpeed / 5.2, 0, 1);
-    const breathe = Math.sin(s.time * 1.45);
-
-    // Smooth blend states
-    const blendRate = Math.min(1, s.dt * 10);
-    this.fpCarryBlend = THREE.MathUtils.lerp(this.fpCarryBlend, s.isCarrying ? 1 : 0, blendRate);
-    this.fpWeldBlend = THREE.MathUtils.lerp(this.fpWeldBlend, s.isRepairing ? 1 : 0, blendRate);
-    this.fpBraceBlend = THREE.MathUtils.lerp(this.fpBraceBlend, s.isBracing ? 1 : 0, blendRate);
-    this.fpBobSmooth = THREE.MathUtils.lerp(this.fpBobSmooth, moveFactor, blendRate);
-
-    // Camera turn inertia lag (subtle weighted spacesuit arm feel!)
-    const targetLagX = THREE.MathUtils.clamp(s.turnVelYaw * 0.018, -0.045, 0.045);
-    this.fpLagX = THREE.MathUtils.lerp(this.fpLagX, targetLagX, Math.min(1, s.dt * 9));
-    this.fpLagY = THREE.MathUtils.lerp(this.fpLagY, -moveFactor * 0.018, Math.min(1, s.dt * 7));
-
-    // Toggle ergonomic plasma torch on RightHand during welding
-    const showTorch = s.isRepairing;
-    for (const tm of rig.fpWelderTorchMeshes) tm.visible = showTorch;
-
-    const pL = s.gaitPhase;
-    const swayX = Math.sin(pL) * 0.016 * this.fpBobSmooth;
-    const swayY = Math.abs(Math.cos(pL)) * 0.018 * this.fpBobSmooth + breathe * 0.005;
-    const weldJitter = s.isRepairing ? Math.sin(s.time * 38) * 0.003 : 0;
-
-    // Position fpRoot cleanly inside camera view
-    rig.fpScene.position.set(
-      this.fpLagX + swayX + weldJitter,
-      -0.025 + this.fpLagY + swayY + this.fpCarryBlend * 0.04 + this.fpWeldBlend * 0.03 + this.fpBraceBlend * 0.08,
-      -0.06 - this.fpCarryBlend * 0.03 + this.fpBraceBlend * 0.04 + weldJitter
-    );
-
-    // Apply contralateral forearm pumping in camera view while wading!
-    const lArm = fb.LeftForeArm;
-    const rArm = fb.RightForeArm;
-    const cL = Math.cos(pL);
-    if (lArm && rArm) {
-      const pump = 0.095 * this.fpBobSmooth;
-      // Right hand pumps forward when Left foot steps forward (cL > 0)!
-      const lPitch = (-cL * pump) * (1 - this.fpCarryBlend) * (1 - this.fpWeldBlend) * (1 - this.fpBraceBlend)
-        + 0.14 * this.fpCarryBlend
-        + 0.06 * this.fpWeldBlend
-        + 0.28 * this.fpBraceBlend;
-      const rPitch = (cL * pump) * (1 - this.fpCarryBlend) * (1 - this.fpWeldBlend) * (1 - this.fpBraceBlend)
-        + 0.14 * this.fpCarryBlend
-        + 0.24 * this.fpWeldBlend
-        + 0.18 * this.fpBraceBlend;
-
-      rotateBoneInCharFrame(rig.fpRoot, lArm, AXIS_X, lPitch + breathe * 0.014);
-      rotateBoneInCharFrame(rig.fpRoot, rArm, AXIS_X, rPitch + breathe * 0.014 + (s.isRepairing ? Math.sin(s.time * 32) * 0.012 : 0));
-
-      // Gently frame Left wrist telemetry chrono slightly inward when idle/wading
-      rotateBoneInCharFrame(rig.fpRoot, lArm, AXIS_Y, -0.08 * (1 - this.fpCarryBlend) + this.fpCarryBlend * 0.16);
-      rotateBoneInCharFrame(rig.fpRoot, rArm, AXIS_Y, 0.08 * (1 - this.fpCarryBlend) - this.fpCarryBlend * 0.16 + this.fpWeldBlend * 0.30);
-    }
-
-    // Subtle organic wrist pitch
-    if (fb.LeftHand) rotateBoneInCharFrame(rig.fpRoot, fb.LeftHand, AXIS_X, -0.06 + breathe * 0.018);
-    if (fb.RightHand) rotateBoneInCharFrame(rig.fpRoot, fb.RightHand, AXIS_X, -0.06 + breathe * 0.018 - this.fpWeldBlend * 0.12);
-
-    // Expressive articulated 30-finger poses for First-Person close-up!
-    const relaxedFP = {
-      index: [0.18, 0.24, 0.16] as [number, number, number],
-      middle: [0.24, 0.30, 0.20] as [number, number, number],
-      ring: [0.30, 0.36, 0.24] as [number, number, number],
-      pinky: [0.36, 0.42, 0.28] as [number, number, number],
-      thumb: [0.18, 0.18, 0.12] as [number, number, number],
-    };
-    const carryFP = {
-      index: [0.48, 0.64, 0.36] as [number, number, number],
-      middle: [0.54, 0.68, 0.40] as [number, number, number],
-      ring: [0.56, 0.70, 0.40] as [number, number, number],
-      pinky: [0.58, 0.70, 0.40] as [number, number, number],
-      thumb: [0.40, 0.36, 0.26] as [number, number, number],
-    };
-    const torchGripRight = {
-      index: [0.68, 0.85, 0.45] as [number, number, number], // squeezed on trigger!
-      middle: [0.78, 0.92, 0.55] as [number, number, number],
-      ring: [0.82, 0.96, 0.58] as [number, number, number],
-      pinky: [0.86, 0.98, 0.60] as [number, number, number],
-      thumb: [0.48, 0.42, 0.30] as [number, number, number],
-    };
-    const braceLeft = {
-      index: [0.10, 0.14, 0.08] as [number, number, number],
-      middle: [0.12, 0.16, 0.10] as [number, number, number],
-      ring: [0.16, 0.20, 0.12] as [number, number, number],
-      pinky: [0.22, 0.26, 0.16] as [number, number, number],
-      thumb: [0.12, 0.12, 0.08] as [number, number, number],
-    };
-
-    if (s.isBracing) {
-      this.applyFingerPose(fb, 'Left', braceLeft, breathe * 0.015);
-      this.applyFingerPose(fb, 'Right', braceLeft, breathe * 0.015);
-    } else if (s.isRepairing) {
-      this.applyFingerPose(fb, 'Left', braceLeft, breathe * 0.015);
-      this.applyFingerPose(fb, 'Right', torchGripRight, Math.sin(s.time * 28) * 0.012);
-    } else if (s.isCarrying) {
-      this.applyFingerPose(fb, 'Left', carryFP, breathe * 0.012);
-      this.applyFingerPose(fb, 'Right', carryFP, breathe * 0.012);
-    } else {
-      this.applyFingerPose(fb, 'Left', relaxedFP, breathe * 0.02);
-      this.applyFingerPose(fb, 'Right', relaxedFP, breathe * 0.02);
-    }
   }
 }
