@@ -44,6 +44,12 @@ export const DEFAULT_WAVE_HEIGHT = 320; // meters base height (scales to ~575m a
 export const MIN_WAVE_HEIGHT = 120;
 export const MAX_WAVE_HEIGHT = 900;
 export const WAVE_HEIGHT_PRESETS = [160, 240, 320, 480, 650] as const;
+export const DEFAULT_WAVE_DEFORM = 1.0; // time-varying deformation multiplier
+export const MIN_WAVE_DEFORM = 0.0;
+export const MAX_WAVE_DEFORM = 3.0;
+export const DEFAULT_WAVE_IRREGULARITY = 1.0; // initial wave mesh irregularity multiplier
+export const MIN_WAVE_IRREGULARITY = 0.0;
+export const MAX_WAVE_IRREGULARITY = 2.5;
 export const WATER_SURFACE_Y = 0.0;
 export const SEABED_Y = -0.34;
 export const WAVE_START_Z = -2400;
@@ -164,6 +170,8 @@ export interface HudState {
   waveDistance: number;
   waveHeight: number;
   baseWaveHeight: number;
+  waveDeform: number;
+  waveIrregularity: number;
   installedCount: number;
   carriedPartId: PartId | null;
   parts: PartRuntimeState[];
@@ -210,6 +218,8 @@ export interface DebugBridgeAPI {
   togglePause: () => void;
   setMissionDuration: (seconds: number) => void;
   setWaveHeight: (heightMeters: number) => void;
+  setWaveDeform: (amount: number) => void;
+  setWaveIrregularity: (amount: number) => void;
   setWireframe: (enabled: boolean) => void;
   setTimeRemaining: (seconds: number) => void;
   setCameraOverride: (pos: [number, number, number], lookAt: [number, number, number]) => void;

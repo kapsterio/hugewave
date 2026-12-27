@@ -8,11 +8,17 @@ import { ShaderPass } from 'three/examples/jsm/postprocessing/ShaderPass.js';
 
 import {
   CompassMarker,
+  DEFAULT_WAVE_DEFORM,
   DEFAULT_WAVE_HEIGHT,
+  DEFAULT_WAVE_IRREGULARITY,
   MAX_MISSION_DURATION,
+  MAX_WAVE_DEFORM,
   MAX_WAVE_HEIGHT,
+  MAX_WAVE_IRREGULARITY,
   MIN_MISSION_DURATION,
+  MIN_WAVE_DEFORM,
   MIN_WAVE_HEIGHT,
+  MIN_WAVE_IRREGULARITY,
   MissionPhase,
   PART_DEFINITIONS,
   PartId,
@@ -272,6 +278,8 @@ class GameApp {
   private savedShadowAutoUpdate = true;
   private missionDuration = TOTAL_MISSION_TIME;
   private baseWaveHeight = DEFAULT_WAVE_HEIGHT;
+  private waveDeform = DEFAULT_WAVE_DEFORM;
+  private waveIrregularity = DEFAULT_WAVE_IRREGULARITY;
   private timeRemaining = TOTAL_MISSION_TIME;
   private elapsedTime = 0;
   private missionElapsed = 0;
@@ -491,6 +499,8 @@ class GameApp {
       onTogglePause: () => this.togglePause(),
       onSetDuration: (sec) => this.setMissionDuration(sec),
       onSetWaveHeight: (meters) => this.setWaveHeight(meters),
+      onSetWaveDeform: (amount) => this.setWaveDeform(amount),
+      onSetWaveIrregularity: (amount) => this.setWaveIrregularity(amount),
       onToggleQuality: (q) => this.setQuality(q),
       onToggleWireframe: () => this.toggleWireframe(),
       onToggleMute: () => this.toggleMute(),
@@ -773,6 +783,26 @@ class GameApp {
     const clamped = THREE.MathUtils.clamp(Math.round(heightMeters), MIN_WAVE_HEIGHT, MAX_WAVE_HEIGHT);
     this.baseWaveHeight = clamped;
     this.wave.setBaseHeight(clamped);
+    if (this.ready) {
+      const waveTimeRef = this.phase === 'title' ? this.missionDuration * (235 / 300) : this.timeRemaining;
+      this.wave.update(this.elapsedTime, waveTimeRef, this.astronautCtrl?.position, this.missionDuration);
+    }
+  }
+
+  public setWaveDeform(amount: number): void {
+    const clamped = THREE.MathUtils.clamp(Math.round(amount * 20) / 20, MIN_WAVE_DEFORM, MAX_WAVE_DEFORM);
+    this.waveDeform = clamped;
+    this.wave.setDeformAmount(clamped);
+    if (this.ready) {
+      const waveTimeRef = this.phase === 'title' ? this.missionDuration * (235 / 300) : this.timeRemaining;
+      this.wave.update(this.elapsedTime, waveTimeRef, this.astronautCtrl?.position, this.missionDuration);
+    }
+  }
+
+  public setWaveIrregularity(amount: number): void {
+    const clamped = THREE.MathUtils.clamp(Math.round(amount * 20) / 20, MIN_WAVE_IRREGULARITY, MAX_WAVE_IRREGULARITY);
+    this.waveIrregularity = clamped;
+    this.wave.setIrregularity(clamped);
     if (this.ready) {
       const waveTimeRef = this.phase === 'title' ? this.missionDuration * (235 / 300) : this.timeRemaining;
       this.wave.update(this.elapsedTime, waveTimeRef, this.astronautCtrl?.position, this.missionDuration);
@@ -1718,6 +1748,8 @@ class GameApp {
       waveDistance: waveDist,
       waveHeight: this.wave.currentHeight,
       baseWaveHeight: this.baseWaveHeight,
+      waveDeform: this.waveDeform,
+      waveIrregularity: this.waveIrregularity,
       installedCount: installedCountNow,
       carriedPartId: this.carriedPartId,
       parts: this.salvageObjects.map((s) => ({
@@ -1774,6 +1806,8 @@ class GameApp {
       togglePause: () => this.togglePause(),
       setMissionDuration: (seconds: number) => this.setMissionDuration(seconds),
       setWaveHeight: (heightMeters: number) => this.setWaveHeight(heightMeters),
+      setWaveDeform: (amount: number) => this.setWaveDeform(amount),
+      setWaveIrregularity: (amount: number) => this.setWaveIrregularity(amount),
       setWireframe: (enabled: boolean) => this.setWireframe(enabled),
       setTimeRemaining: (seconds: number) => {
         this.timeRemaining = THREE.MathUtils.clamp(seconds, 0, this.missionDuration);

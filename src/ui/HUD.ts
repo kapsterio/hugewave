@@ -1,10 +1,16 @@
 import {
+  DEFAULT_WAVE_DEFORM,
   DEFAULT_WAVE_HEIGHT,
+  DEFAULT_WAVE_IRREGULARITY,
   HudState,
   MAX_MISSION_DURATION,
+  MAX_WAVE_DEFORM,
   MAX_WAVE_HEIGHT,
+  MAX_WAVE_IRREGULARITY,
   MIN_MISSION_DURATION,
+  MIN_WAVE_DEFORM,
   MIN_WAVE_HEIGHT,
+  MIN_WAVE_IRREGULARITY,
   MISSION_DURATION_PRESETS,
   PART_DEFINITIONS,
   QualityTier,
@@ -19,6 +25,8 @@ export interface HUDCallbacks {
   onTogglePause: () => void;
   onSetDuration: (seconds: number) => void;
   onSetWaveHeight: (meters: number) => void;
+  onSetWaveDeform: (amount: number) => void;
+  onSetWaveIrregularity: (amount: number) => void;
   onToggleQuality: (q: QualityTier) => void;
   onToggleWireframe: () => void;
   onToggleMute: () => void;
@@ -78,11 +86,17 @@ export class HUD {
   private waveHeightReadouts: HTMLElement[] = [];
   private waveHeightSliders: HTMLInputElement[] = [];
   private waveHeightPresetBtns: HTMLButtonElement[] = [];
+  private deformReadouts: HTMLElement[] = [];
+  private deformSliders: HTMLInputElement[] = [];
+  private irregReadouts: HTMLElement[] = [];
+  private irregSliders: HTMLInputElement[] = [];
   private wireBtns: HTMLButtonElement[] = [];
   private lastQuality: QualityTier = 'ultra';
   private lastWireframe = false;
   private lastDuration = -1;
   private lastWaveHeight = -1;
+  private lastDeform = -1;
+  private lastIrreg = -1;
   private lastPhase = '';
 
   constructor(root: HTMLElement, private readonly cb: HUDCallbacks) {
@@ -129,12 +143,16 @@ export class HUD {
     this.endSubEl = this.root.querySelector('#mp-end-sub')!;
     this.endStatsEl = this.root.querySelector('#mp-end-stats')!;
     this.warnVignetteEl = this.root.querySelector('#mp-warn-vignette')!;
-    this.durationReadouts = Array.from(this.root.querySelectorAll<HTMLElement>('.mp-dur-readout:not(.mp-wave-readout)'));
-    this.durationSliders = Array.from(this.root.querySelectorAll<HTMLInputElement>('.mp-dur-slider:not(.mp-wave-slider)'));
+    this.durationReadouts = Array.from(this.root.querySelectorAll<HTMLElement>('.mp-dur-readout:not(.mp-wave-readout):not(.mp-deform-readout):not(.mp-irreg-readout)'));
+    this.durationSliders = Array.from(this.root.querySelectorAll<HTMLInputElement>('.mp-dur-slider:not(.mp-wave-slider):not(.mp-deform-slider):not(.mp-irreg-slider)'));
     this.durationPresetBtns = Array.from(this.root.querySelectorAll<HTMLButtonElement>('.mp-dur-btn:not(.mp-wave-btn)'));
     this.waveHeightReadouts = Array.from(this.root.querySelectorAll<HTMLElement>('.mp-wave-readout'));
     this.waveHeightSliders = Array.from(this.root.querySelectorAll<HTMLInputElement>('.mp-wave-slider'));
     this.waveHeightPresetBtns = Array.from(this.root.querySelectorAll<HTMLButtonElement>('.mp-wave-btn'));
+    this.deformReadouts = Array.from(this.root.querySelectorAll<HTMLElement>('.mp-deform-readout'));
+    this.deformSliders = Array.from(this.root.querySelectorAll<HTMLInputElement>('.mp-deform-slider'));
+    this.irregReadouts = Array.from(this.root.querySelectorAll<HTMLElement>('.mp-irreg-readout'));
+    this.irregSliders = Array.from(this.root.querySelectorAll<HTMLInputElement>('.mp-irreg-slider'));
 
     this.root.querySelector('#mp-start-btn')!.addEventListener('click', () => this.cb.onStart());
     this.root.querySelector('#mp-retry-btn')!.addEventListener('click', () => this.cb.onRetry());
@@ -179,6 +197,18 @@ export class HUD {
         if (Number.isFinite(meters)) this.cb.onSetWaveHeight(meters);
       });
     }
+    for (const slider of this.deformSliders) {
+      slider.addEventListener('input', () => {
+        const val = Number(slider.value);
+        if (Number.isFinite(val)) this.cb.onSetWaveDeform(val);
+      });
+    }
+    for (const slider of this.irregSliders) {
+      slider.addEventListener('input', () => {
+        const val = Number(slider.value);
+        if (Number.isFinite(val)) this.cb.onSetWaveIrregularity(val);
+      });
+    }
   }
 
   public setVisible(v: boolean): void {
@@ -221,6 +251,28 @@ export class HUD {
     `;
   }
 
+  private buildWaveTuneControlMarkup(compact = false): string {
+    const cls = compact ? 'mp-tune-panel mp-tune-compact' : 'mp-dur-panel mp-tune-panel';
+    return `
+      <div class="${cls}">
+        <div class="mp-tune-item">
+          <div class="mp-dur-hdr">
+            <span class="mp-dur-label">WAVE DEFORMATION</span>
+            <span class="mp-dur-readout mp-deform-readout">${DEFAULT_WAVE_DEFORM.toFixed(2)}x</span>
+          </div>
+          <input class="mp-dur-slider mp-deform-slider" type="range" min="${MIN_WAVE_DEFORM}" max="${MAX_WAVE_DEFORM}" step="0.05" value="${DEFAULT_WAVE_DEFORM}" aria-label="Wave deformation over time" />
+        </div>
+        <div class="mp-tune-item">
+          <div class="mp-dur-hdr">
+            <span class="mp-dur-label">MESH IRREGULARITY</span>
+            <span class="mp-dur-readout mp-irreg-readout">${DEFAULT_WAVE_IRREGULARITY.toFixed(2)}x</span>
+          </div>
+          <input class="mp-dur-slider mp-irreg-slider" type="range" min="${MIN_WAVE_IRREGULARITY}" max="${MAX_WAVE_IRREGULARITY}" step="0.05" value="${DEFAULT_WAVE_IRREGULARITY}" aria-label="Initial wave mesh irregularity" />
+        </div>
+      </div>
+    `;
+  }
+
   private buildMarkup(): string {
     const sysRows = PART_DEFINITIONS.map(
       (d) => `
@@ -233,6 +285,8 @@ export class HUD {
     ).join('');
     const durationMarkup = this.buildDurationControlMarkup();
     const waveHeightMarkup = this.buildWaveHeightControlMarkup();
+    const waveTuneMarkup = this.buildWaveTuneControlMarkup(false);
+    const waveTuneCompactMarkup = this.buildWaveTuneControlMarkup(true);
 
     return `
       <div id="mp-warn-vignette"></div>
@@ -259,6 +313,7 @@ export class HUD {
           </div>
           ${durationMarkup}
           ${waveHeightMarkup}
+          ${waveTuneMarkup}
           <div class="mp-controls-strip">
             <span><b>WASD</b> WADE</span>
             <span><b>SHIFT</b> SURGE / RCS DASH</span>
@@ -306,6 +361,7 @@ export class HUD {
           <div id="mp-sonar-pill" class="mp-tact-pill ready">[F] SONAR READY</div>
           <div id="mp-brace-pill" class="mp-tact-pill">[SPACE] MAG-LOCK</div>
           <div id="mp-carried-pill" class="mp-carried-pill" style="display:none;"></div>
+          ${waveTuneCompactMarkup}
         </div>
 
         <!-- Bottom-Left Systems Checklist + O2 / RCS Bars -->
@@ -378,6 +434,7 @@ export class HUD {
           <div id="mp-pause-meta" class="mp-pause-meta">REMAINING 05:00.00  //  SYSTEMS 0/5</div>
           ${durationMarkup}
           ${waveHeightMarkup}
+          ${waveTuneMarkup}
           <div class="mp-pause-actions">
             <button id="mp-resume-btn" class="mp-btn-primary">RESUME</button>
             <button id="mp-pause-restart-btn" class="mp-btn-secondary">RESTART</button>
@@ -756,6 +813,24 @@ export class HUD {
         margin: 0 auto 12px; text-align: left;
       }
       .mp-pause-box .mp-wave-panel {
+        margin-bottom: 12px;
+      }
+      .mp-tune-panel {
+        display: grid; grid-template-columns: 1fr 1fr; gap: 12px 16px;
+      }
+      .mp-tune-item { display: flex; flex-direction: column; }
+      .mp-tune-item .mp-dur-hdr { margin-bottom: 5px; gap: 8px; }
+      .mp-tune-item .mp-dur-slider { min-width: 100px; width: 100%; }
+      .mp-tune-compact {
+        width: 268px; margin-top: 4px; padding: 9px 11px;
+        grid-template-columns: 1fr; gap: 8px;
+        background: rgba(10, 18, 25, 0.72);
+        border: 1px solid rgba(215, 230, 240, 0.22);
+        pointer-events: auto;
+      }
+      .mp-tune-compact .mp-dur-hdr { font-size: 9px; letter-spacing: 0.14em; margin-bottom: 3px; }
+      .mp-tune-compact .mp-dur-readout { font-size: 11px; }
+      .mp-pause-box .mp-tune-panel {
         margin-bottom: 22px;
       }
       .mp-pause-actions {
@@ -810,6 +885,28 @@ export class HUD {
       }
       for (const btn of this.durationPresetBtns) {
         btn.classList.toggle('active', Number(btn.dataset.dur) === Math.round(s.missionDuration));
+      }
+    }
+
+    if (Math.abs(s.waveDeform - this.lastDeform) > 0.001) {
+      this.lastDeform = s.waveDeform;
+      const label = `${s.waveDeform.toFixed(2)}x`;
+      for (const el of this.deformReadouts) el.textContent = label;
+      for (const slider of this.deformSliders) {
+        if (Math.abs(Number(slider.value) - s.waveDeform) > 0.001) {
+          slider.value = s.waveDeform.toFixed(2);
+        }
+      }
+    }
+
+    if (Math.abs(s.waveIrregularity - this.lastIrreg) > 0.001) {
+      this.lastIrreg = s.waveIrregularity;
+      const label = `${s.waveIrregularity.toFixed(2)}x`;
+      for (const el of this.irregReadouts) el.textContent = label;
+      for (const slider of this.irregSliders) {
+        if (Math.abs(Number(slider.value) - s.waveIrregularity) > 0.001) {
+          slider.value = s.waveIrregularity.toFixed(2);
+        }
       }
     }
 

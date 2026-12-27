@@ -2,9 +2,15 @@ import * as THREE from 'three';
 import { SeededRandom, clamp, smoothstep } from '../utils/noise';
 import { SKY_HORIZON_COLOR, GARGANTUA_DIR, SHARED_FOG_DENSITY } from './SkyGargantua';
 import {
+  DEFAULT_WAVE_DEFORM,
   DEFAULT_WAVE_HEIGHT,
+  DEFAULT_WAVE_IRREGULARITY,
+  MAX_WAVE_DEFORM,
   MAX_WAVE_HEIGHT,
+  MAX_WAVE_IRREGULARITY,
+  MIN_WAVE_DEFORM,
   MIN_WAVE_HEIGHT,
+  MIN_WAVE_IRREGULARITY,
   TOTAL_MISSION_TIME,
   WAVE_IMPACT_Z,
   WAVE_START_Z,
@@ -85,16 +91,27 @@ float wRidged3(vec2 p) {
 
 /** Shared organic monumental crest silhouette used by BOTH wave mesh & crest spindrift mist! */
 const RIDGE_MOD_GLSL = /* glsl */ `
-float ridgeHeightMod(float ang, float t) {
-  // Monumental planetary tidal ridge with balanced, natural low-amplitude undulation
-  // (organic sweeping silhouette without excessive roller-coaster humps or flat pipe edges)
-  float r = 0.97;
-  r += 0.064 * sin(ang * 1.80 + 0.75 + t * 0.010);
-  r += 0.036 * cos(ang * 3.85 - 1.35 - t * 0.016);
-  r += 0.021 * sin(ang * 8.00 + 2.10 + t * 0.026);
-  r += 0.012 * cos(ang * 16.2 - 0.85 - t * 0.040);
-  r += 0.007 * sin(ang * 31.5 + 1.45 + t * 0.058);
-  return clamp(r, 0.82, 1.14);
+float ridgeHeightMod(float ang, float t, float irregularity, float deformAmount) {
+  // Monumental planetary tidal ridge split into static initial irregularity + time-varying deformation
+  float p1 = ang * 1.80 + 0.75;
+  float p2 = ang * 3.85 - 1.35;
+  float p3 = ang * 8.00 + 2.10;
+  float p4 = ang * 16.2 - 0.85;
+  float p5 = ang * 31.5 + 1.45;
+
+  float baseDev = 0.092 * sin(p1)
+                + 0.058 * cos(p2)
+                + 0.034 * sin(p3)
+                + 0.020 * cos(p4)
+                + 0.012 * sin(p5);
+  float nowDev  = 0.092 * sin(p1 + t * 0.075)
+                + 0.058 * cos(p2 - t * 0.125)
+                + 0.034 * sin(p3 + t * 0.195)
+                + 0.020 * cos(p4 - t * 0.280)
+                + 0.012 * sin(p5 + t * 0.390);
+  float r = 0.97 + baseDev * irregularity + (nowDev - baseDev) * deformAmount;
+  float span = 0.25 * max(1.0, max(irregularity, deformAmount));
+  return clamp(r, max(0.35, 0.97 - span), min(1.85, 0.97 + span));
 }
 `;
 
@@ -106,6 +123,8 @@ attribute vec2 aGrid; // x: -1..1 across planetary wrap arc, y: 0..1 leading toe
 uniform float uTime;
 uniform float uHeight;
 uniform float uCurl;
+uniform float uDeformAmount;
+uniform float uIrregularity;
 uniform float uWaveZ;
 uniform float uClipWater;
 uniform mat4 uReflMatrix;
@@ -133,11 +152,22 @@ vec3 evalWave(vec2 g) {
   float theta = x / 2800.0;
   float s = g.y;
   // NO endTaper: wave keeps full monumental height all the way to both horizon vanishing points
-  float ridgeMod = ridgeHeightMod(theta * 2.0, uTime);
+  float ridgeMod = ridgeHeightMod(theta * 2.0, uTime, uIrregularity, uDeformAmount);
   float localH = uHeight * ridgeMod;
 
-  // Restrained micro-crest irregularity along the breaking lip
-  float crestJagged = (sin(theta * 68.0 + uTime * 0.22) * 0.5 + cos(theta * 118.0 - uTime * 0.34) * 0.5) * 1.65;
+  // Dynamic breaking crest irregularity split into static initial shape + time deformation
+  float jAmp = 6.5 + 7.5 * clamp(uCurl, 0.0, 1.2);
+  float jBase = (
+    sin(theta * 42.0) * 0.45 +
+    cos(theta * 84.0) * 0.35 +
+    sin(theta * 140.0) * 0.20
+  ) * jAmp;
+  float jNow = (
+    sin(theta * 42.0 + uTime * 0.75) * 0.45 +
+    cos(theta * 84.0 - uTime * 1.15) * 0.35 +
+    sin(theta * 140.0 + uTime * 1.55) * 0.20
+  ) * jAmp;
+  float crestJagged = jBase * uIrregularity + (jNow - jBase) * uDeformAmount;
   float peakH = localH + crestJagged;
 
   // f rises 0..1 from C1-tangent ocean apron up to the rolling crest peak at s = 0.90, then tucks down behind the lip
@@ -164,20 +194,34 @@ vec3 evalWave(vec2 g) {
     float reflSkirt = max(28.0, abs(uWaveZ) * 0.075);
     y -= (1.0 - smoothstep(0.0, 0.08, f)) * reflSkirt;
   }
-  // Smooth continuous tuck downward behind crest lip (matches exact peakH at backT = 0 -> ZERO cliff!)
-  y -= pow(max(1e-5, backT), 1.15) * (peakH * 0.42 + 80.0);
+  // Steep continuous tuck downward behind crest lip so the back face never peeks above the curling crest!
+  y -= pow(max(1e-5, backT), 1.05) * (peakH * 0.62 + 120.0);
 
   // Broad sweeping concave apron extending cleanly from uWaveZ back into the curling wall
   float baseSweep = f * 290.0 + pow(max(1e-5, f), 1.55) * 65.0;
-  float curlForward = pow(max(1e-5, (f - 0.50) / 0.50), 2.25) * uCurl * 72.0;
+  float curlT = max(0.0, (f - 0.44) / 0.56);
+  float curlForward = pow(max(1e-5, curlT), 2.05) * uCurl * 155.0;
   float rOffset = baseSweep - curlForward + backT * 145.0;
 
-  // Subtle 3D physical water shoulders across the mid-upper wave face (kept smooth near base & crest)
-  float shoulder1 = sin(theta * 14.0 - f * 3.0 + uTime * 0.12) * 8.0;
-  float shoulder2 = cos(theta * 29.0 + f * 4.5 - uTime * 0.20) * 4.2;
-  float shoulder3 = sin(theta * 58.0 - f * 7.0 + uTime * 0.30) * 2.0;
-  float faceEnv = smoothstep(0.14, 0.36, f) * (1.0 - smoothstep(0.80, 0.98, f)) * (1.0 - backT);
-  rOffset -= (shoulder1 + shoulder2 + shoulder3) * faceEnv;
+  // Gentle hooking lip droop at the very crest (kept subtle so the curling edge never folds behind the top ridge)
+  float lipDroop = pow(max(1e-5, (f - 0.76) / 0.24), 2.4) * uCurl * 10.0;
+  y -= lipDroop;
+
+  // Dynamic 3D liquid shoulders & travelling ridges across the mid-upper wave face (strictly 0 near welded base f < 0.14!)
+  float shBase = sin(theta * 14.0 - f * 4.2) * 22.0
+               + cos(theta * 29.0 + f * 6.0) * 12.0
+               + sin(theta * 58.0 - f * 8.5) * 6.0;
+  float shNow  = sin(theta * 14.0 - f * 4.2 + uTime * 0.42) * 22.0
+               + cos(theta * 29.0 + f * 6.0 - uTime * 0.68) * 12.0
+               + sin(theta * 58.0 - f * 8.5 + uTime * 0.95) * 6.0;
+  float faceEnv = smoothstep(0.14, 0.36, f) * (1.0 - smoothstep(0.82, 0.98, f)) * (1.0 - backT);
+  rOffset -= (shBase * uIrregularity + (shNow - shBase) * uDeformAmount) * faceEnv;
+
+  // Vertical rolling surge heave across the mid-upper face so deformation reads clearly even head-on
+  float vsBase = sin(theta * 10.0 + f * 5.2) * 16.0 + cos(theta * 23.0 - f * 7.8) * 8.5;
+  float vsNow  = sin(theta * 10.0 + f * 5.2 - uTime * 0.52) * 16.0 + cos(theta * 23.0 - f * 7.8 + uTime * 0.84) * 8.5;
+  float verticalSurge = (vsBase * uIrregularity + (vsNow - vsBase) * uDeformAmount) * faceEnv;
+  y += verticalSurge;
 
   float z = uWaveZ - rOffset;
 
@@ -199,7 +243,7 @@ void main() {
   vNormal = n;
   vFaceFrac = clamp(aGrid.y / 0.90, 0.0, 1.0);
   vArcAngle = pos.x / 2800.0;
-  vRidgePeak = smoothstep(0.96, 1.10, ridgeHeightMod(vArcAngle * 2.0, uTime));
+  vRidgePeak = smoothstep(0.96, 1.10, ridgeHeightMod(vArcAngle * 2.0, uTime, uIrregularity, uDeformAmount));
   vReflProj = uReflMatrix * vec4(pos.x, 0.0, pos.z, 1.0);
 
   gl_Position = projectionMatrix * viewMatrix * vec4(pos, 1.0);
@@ -306,6 +350,9 @@ vec3 evalWaveSkyRefl(vec3 R, vec3 horizonCol, vec3 gargDir, float waveShadow, fl
 }
 
 void main() {
+  // Never draw the hidden back-face flap behind the crest peak (prevents white vertical ribbon above crest)
+  if (vGrid.y > 0.902) discard;
+
   // Option 4 true geometric weld: leading toe is 100% opaque and vertex-locked to ShallowOcean at z = uWaveZ,
   // eliminating the noisy translucent alpha ribbon completely (far flanks still dissolve via farFade/endEdgeFade).
   float edgeAlpha = 1.0;
@@ -607,11 +654,12 @@ void main() {
   vec3 fogCol = mix(uHorizonColor, uHorizonColor * vec3(0.68, 0.74, 0.81), uWaveShadow * 0.52);
   fogCol += vec3(0.10, 0.085, 0.062) * azimGlowFog * (1.0 - uWaveShadow * 0.55) * gargVis;
 
-  // Soft backlit misty feathering along the breaking crest rim
-  float crestMistRim = smoothstep(0.87 - (crestTurb - 0.5) * 0.08, 1.0, vFaceFrac);
-  float crestSkyBlend = crestMistRim * mix(0.48, 0.14, smoothstep(0.15, 0.85, uProgress)) * (0.55 + 0.45 * crestTurb);
-  vec3 crestRimMist = mix(fogCol * 1.02, fogCol + vec3(0.14, 0.12, 0.09) * (gargVis * 0.55 + uEclipseRim * 1.10), gargAlign);
-  col = mix(col, crestRimMist, clamp(crestSkyBlend, 0.0, 0.60));
+  // Soft backlit misty feathering along the breaking crest rim (broken by turbulence to avoid flat white band)
+  float crestMistRim = smoothstep(0.86 - (crestTurb - 0.5) * 0.10, 1.0, vFaceFrac);
+  float crestBreakup = smoothstep(0.20, 0.85, crestTurb * 0.62 + wallChop1 * 0.38);
+  float crestSkyBlend = crestMistRim * crestBreakup * mix(0.24, 0.06, smoothstep(0.15, 0.85, uProgress));
+  vec3 crestRimMist = mix(fogCol * 0.88, fogCol + vec3(0.10, 0.085, 0.065) * (gargVis * 0.45 + uEclipseRim * 0.85), gargAlign);
+  col = mix(col, crestRimMist, clamp(crestSkyBlend, 0.0, 0.26));
 
   // Distance-accurate aerial perspective:
   // Concave ocean apron matches ShallowOcean's EXACT fog density (100% seamless RGB handoff!)
@@ -641,6 +689,8 @@ attribute vec4 aInstance; // x: arcNorm, y: isCrest, z: phase, w: spread
 uniform float uTime;
 uniform float uHeight;
 uniform float uCurl;
+uniform float uDeformAmount;
+uniform float uIrregularity;
 uniform float uWaveZ;
 uniform float uClipWater;
 uniform float uProgress;
@@ -667,7 +717,7 @@ void main() {
   vArcAngle = theta;
   float cycle = fract(phase + uTime * (isCrest > 0.5 ? 0.045 : 0.065));
   float fadeLife = sin(cycle * 3.14159);
-  float ridge = ridgeHeightMod(theta * 2.0, uTime);
+  float ridge = ridgeHeightMod(theta * 2.0, uTime, uIrregularity, uDeformAmount);
 
   vec3 center;
   float scale;
@@ -741,14 +791,27 @@ void main() {
 `;
 
 /** Exact JS mirror of RIDGE_MOD_GLSL so geometric Gargantua eclipse matches the rendered crest pixel-for-pixel. */
-function ridgeHeightModJs(ang: number, t: number): number {
-  let r = 0.97;
-  r += 0.064 * Math.sin(ang * 1.80 + 0.75 + t * 0.010);
-  r += 0.036 * Math.cos(ang * 3.85 - 1.35 - t * 0.016);
-  r += 0.021 * Math.sin(ang * 8.00 + 2.10 + t * 0.026);
-  r += 0.012 * Math.cos(ang * 16.2 - 0.85 - t * 0.040);
-  r += 0.007 * Math.sin(ang * 31.5 + 1.45 + t * 0.058);
-  return clamp(r, 0.82, 1.14);
+function ridgeHeightModJs(ang: number, t: number, irregularity: number, deformAmount: number): number {
+  const p1 = ang * 1.80 + 0.75;
+  const p2 = ang * 3.85 - 1.35;
+  const p3 = ang * 8.00 + 2.10;
+  const p4 = ang * 16.2 - 0.85;
+  const p5 = ang * 31.5 + 1.45;
+  const baseDev =
+    0.092 * Math.sin(p1) +
+    0.058 * Math.cos(p2) +
+    0.034 * Math.sin(p3) +
+    0.020 * Math.cos(p4) +
+    0.012 * Math.sin(p5);
+  const nowDev =
+    0.092 * Math.sin(p1 + t * 0.075) +
+    0.058 * Math.cos(p2 - t * 0.125) +
+    0.034 * Math.sin(p3 + t * 0.195) +
+    0.020 * Math.cos(p4 - t * 0.280) +
+    0.012 * Math.sin(p5 + t * 0.390);
+  const r = 0.97 + baseDev * irregularity + (nowDev - baseDev) * deformAmount;
+  const span = 0.25 * Math.max(1.0, Math.max(irregularity, deformAmount));
+  return clamp(r, Math.max(0.35, 0.97 - span), Math.min(1.85, 0.97 + span));
 }
 
 const GARG_ELEV_RAD = Math.asin(GARGANTUA_DIR.y);
@@ -772,6 +835,8 @@ export class MegaWave {
   public waveZ = WAVE_START_Z;
   public baseHeight = DEFAULT_WAVE_HEIGHT;
   public currentHeight = DEFAULT_WAVE_HEIGHT;
+  public deformAmount = DEFAULT_WAVE_DEFORM;
+  public irregularity = DEFAULT_WAVE_IRREGULARITY;
   public shadowFactor = 0;
   /** 0 = Gargantua fully visible above wave crest, 1 = wave crest completely eclipses Gargantua */
   public eclipseFactor = 0;
@@ -786,6 +851,8 @@ export class MegaWave {
       uTime: { value: 0 },
       uHeight: { value: this.currentHeight },
       uCurl: { value: 0.28 },
+      uDeformAmount: { value: this.deformAmount },
+      uIrregularity: { value: this.irregularity },
       uWaveZ: { value: this.waveZ },
       uWaveShadow: { value: 0 },
       uEclipse: { value: 0 },
@@ -900,6 +967,16 @@ export class MegaWave {
     this.baseHeight = clamp(Math.round(heightMeters), MIN_WAVE_HEIGHT, MAX_WAVE_HEIGHT);
   }
 
+  public setDeformAmount(amount: number): void {
+    this.deformAmount = clamp(amount, MIN_WAVE_DEFORM, MAX_WAVE_DEFORM);
+    this.uniforms.uDeformAmount.value = this.deformAmount;
+  }
+
+  public setIrregularity(amount: number): void {
+    this.irregularity = clamp(amount, MIN_WAVE_IRREGULARITY, MAX_WAVE_IRREGULARITY);
+    this.uniforms.uIrregularity.value = this.irregularity;
+  }
+
   public getWaveDistance(targetZ = 0): number {
     return Math.max(0, targetZ - this.waveZ);
   }
@@ -916,7 +993,7 @@ export class MegaWave {
    */
   private computeGargantuaEclipse(observerPos: THREE.Vector3, time: number): void {
     // Crest peak sits at f = 1.0 (s = 0.90) in WAVE_VERT
-    const rOffset = 355 - this.currentCurl * 72;
+    const rOffset = 355 - this.currentCurl * 155;
     const crestZ = this.waveZ - rOffset;
     const dz = crestZ - observerPos.z;
 
@@ -935,7 +1012,7 @@ export class MegaWave {
 
     const hitX = observerPos.x + GARG_UX * horizDist;
     const theta = hitX / 2800;
-    const ridgeMod = ridgeHeightModJs(theta * 2.0, time);
+    const ridgeMod = ridgeHeightModJs(theta * 2.0, time, this.irregularity, this.deformAmount);
     const crestY = 0.04 + this.currentHeight * ridgeMod;
 
     const crestElev = Math.atan2(crestY - observerPos.y, horizDist);
@@ -958,7 +1035,7 @@ export class MegaWave {
 
     const progress = accelCurve;
     this.currentHeight = this.baseHeight + progress * (this.baseHeight * (255 / 320));
-    const curl = 0.26 + smoothstep(0.18, 0.96, progress) * 0.78;
+    const curl = 0.28 + smoothstep(0.08, 0.94, progress) * 0.87;
     this.currentCurl = curl;
     const dist = this.getWaveDistance(0);
     this.shadowFactor = clamp(smoothstep(950, 60, dist), 0, 1);
@@ -969,6 +1046,8 @@ export class MegaWave {
     this.uniforms.uWaveZ.value = this.waveZ;
     this.uniforms.uHeight.value = this.currentHeight;
     this.uniforms.uCurl.value = curl;
+    this.uniforms.uDeformAmount.value = this.deformAmount;
+    this.uniforms.uIrregularity.value = this.irregularity;
     this.uniforms.uWaveShadow.value = this.shadowFactor;
     this.uniforms.uEclipse.value = this.eclipseFactor;
     this.uniforms.uEclipseRim.value = this.eclipseRim;
