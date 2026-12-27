@@ -8,8 +8,11 @@ import { ShaderPass } from 'three/examples/jsm/postprocessing/ShaderPass.js';
 
 import {
   CompassMarker,
+  DEFAULT_WAVE_HEIGHT,
   MAX_MISSION_DURATION,
+  MAX_WAVE_HEIGHT,
   MIN_MISSION_DURATION,
+  MIN_WAVE_HEIGHT,
   MissionPhase,
   PART_DEFINITIONS,
   PartId,
@@ -256,6 +259,7 @@ class GameApp {
   private paused = false;
   private quality: QualityTier = 'ultra';
   private missionDuration = TOTAL_MISSION_TIME;
+  private baseWaveHeight = DEFAULT_WAVE_HEIGHT;
   private timeRemaining = TOTAL_MISSION_TIME;
   private elapsedTime = 0;
   private missionElapsed = 0;
@@ -308,7 +312,7 @@ class GameApp {
     this.scene.background = SKY_HORIZON_COLOR.clone();
     this.scene.fog = new THREE.FogExp2(SKY_HORIZON_COLOR.getHex(), 0.00046);
 
-    this.camera = new THREE.PerspectiveCamera(58, window.innerWidth / window.innerHeight, 0.04, 5000);
+    this.camera = new THREE.PerspectiveCamera(58, window.innerWidth / window.innerHeight, 0.04, 32000);
     this.reflectionCamera = this.camera.clone();
     this.cameraCtrl = new CameraController(this.camera);
     this.scene.add(this.camera);
@@ -473,6 +477,7 @@ class GameApp {
       onReturnTitle: () => this.resetGame(false),
       onTogglePause: () => this.togglePause(),
       onSetDuration: (sec) => this.setMissionDuration(sec),
+      onSetWaveHeight: (meters) => this.setWaveHeight(meters),
       onToggleQuality: (q) => this.setQuality(q),
       onToggleMute: () => this.toggleMute(),
     });
@@ -678,6 +683,16 @@ class GameApp {
       if (this.ready) {
         this.wave.update(this.elapsedTime, this.timeRemaining, this.astronautCtrl?.position, clamped);
       }
+    }
+  }
+
+  public setWaveHeight(heightMeters: number): void {
+    const clamped = THREE.MathUtils.clamp(Math.round(heightMeters), MIN_WAVE_HEIGHT, MAX_WAVE_HEIGHT);
+    this.baseWaveHeight = clamped;
+    this.wave.setBaseHeight(clamped);
+    if (this.ready) {
+      const waveTimeRef = this.phase === 'title' ? this.missionDuration * (235 / 300) : this.timeRemaining;
+      this.wave.update(this.elapsedTime, waveTimeRef, this.astronautCtrl?.position, this.missionDuration);
     }
   }
 
@@ -1590,6 +1605,7 @@ class GameApp {
       earthYearsLost,
       waveDistance: waveDist,
       waveHeight: this.wave.currentHeight,
+      baseWaveHeight: this.baseWaveHeight,
       installedCount: installedCountNow,
       carriedPartId: this.carriedPartId,
       parts: this.salvageObjects.map((s) => ({
@@ -1644,6 +1660,7 @@ class GameApp {
       setPaused: (paused: boolean) => this.setPaused(paused),
       togglePause: () => this.togglePause(),
       setMissionDuration: (seconds: number) => this.setMissionDuration(seconds),
+      setWaveHeight: (heightMeters: number) => this.setWaveHeight(heightMeters),
       setTimeRemaining: (seconds: number) => {
         this.timeRemaining = THREE.MathUtils.clamp(seconds, 0, this.missionDuration);
         this.wave.update(this.elapsedTime, this.timeRemaining, this.astronautCtrl.position, this.missionDuration);

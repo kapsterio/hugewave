@@ -1,7 +1,14 @@
 import * as THREE from 'three';
 import { SeededRandom, clamp, smoothstep } from '../utils/noise';
 import { SKY_HORIZON_COLOR, GARGANTUA_DIR, SHARED_FOG_DENSITY } from './SkyGargantua';
-import { WAVE_START_Z, WAVE_IMPACT_Z, TOTAL_MISSION_TIME } from '../types';
+import {
+  DEFAULT_WAVE_HEIGHT,
+  MAX_WAVE_HEIGHT,
+  MIN_WAVE_HEIGHT,
+  TOTAL_MISSION_TIME,
+  WAVE_IMPACT_Z,
+  WAVE_START_Z,
+} from '../types';
 
 /** Pure analytic GLSL gradient noise — ZERO tiled textures anywhere on the mega-wave! */
 const GLSL_NOISE = /* glsl */ `
@@ -90,19 +97,25 @@ varying float vRidgePeak;
 
 ${RIDGE_MOD_GLSL}
 
+float gridXToWorld(float gx) {
+  // Non-linear horizontal span: dense near player center, stretching endlessly to ±28km on both flanks
+  float sx = gx < 0.0 ? -1.0 : 1.0;
+  float ax = abs(gx);
+  return sx * (ax * 4500.0 + ax * ax * ax * 23500.0);
+}
+
 vec3 evalWave(vec2 g) {
-  // Vast gentle planetary wave front (~±67° around -Z, >3.2km flanks dissolving into horizon mist)
-  float theta = g.x * 1.18;
-  float arcRadius = max(2800.0, abs(uWaveZ) + 2800.0);
-  float zCenter = uWaveZ + arcRadius;
+  float x = gridXToWorld(g.x);
+  // Horizontal coordinate normalized to original 2.8km scale so noise frequencies & wave proportions stay consistent
+  float theta = x / 2800.0;
   float s = g.y;
-  float endTaper = 1.0 - smoothstep(0.74, 0.99, abs(g.x));
+  // NO endTaper: wave keeps full monumental height all the way to both horizon vanishing points
   float ridgeMod = ridgeHeightMod(theta * 2.0, uTime);
-  float localH = uHeight * ridgeMod * endTaper;
+  float localH = uHeight * ridgeMod;
 
   // Restrained micro-crest irregularity along the breaking lip
   float crestJagged = (sin(theta * 68.0 + uTime * 0.22) * 0.5 + cos(theta * 118.0 - uTime * 0.34) * 0.5) * 1.65;
-  float peakH = localH + crestJagged * endTaper;
+  float peakH = localH + crestJagged;
 
   // f rises 0..1 from C1-tangent ocean apron up to the rolling crest peak at s = 0.90, then tucks down behind the lip
   float f = clamp(s / 0.90, 0.0, 1.0);
@@ -132,33 +145,28 @@ vec3 evalWave(vec2 g) {
   float shoulder2 = cos(theta * 29.0 + f * 4.5 - uTime * 0.20) * 4.2;
   float shoulder3 = sin(theta * 58.0 - f * 7.0 + uTime * 0.30) * 2.0;
   float faceEnv = smoothstep(0.14, 0.36, f) * (1.0 - smoothstep(0.80, 0.98, f)) * (1.0 - backT);
-  rOffset -= (shoulder1 + shoulder2 + shoulder3) * faceEnv * endTaper;
+  rOffset -= (shoulder1 + shoulder2 + shoulder3) * faceEnv;
 
-  float totalR = arcRadius + rOffset;
-  float x = sin(theta) * totalR;
-  float z = zCenter - cos(theta) * totalR;
+  float z = uWaveZ - rOffset;
 
   return vec3(x, y, z);
 }
 
 void main() {
   vec3 pos = evalWave(aGrid);
-  vec3 pX = evalWave(aGrid + vec2(0.0022, 0.0));
+  vec3 pX = evalWave(aGrid + vec2(0.0018, 0.0));
   vec3 pY = evalWave(aGrid + vec2(0.0, 0.0038));
   vec3 rawCross = cross(pX - pos, pY - pos);
   vec3 n = length(rawCross) > 1e-5 ? normalize(rawCross) : vec3(0.0, 0.8, 0.6);
-  // Ensure front face points upward/inward toward player (+Y / +Z / center)
-  float arcRadius = max(2800.0, abs(uWaveZ) + 2800.0);
-  float zCenter = uWaveZ + arcRadius;
-  vec3 toCenter = normalize(vec3(0.0, 0.0, zCenter) - pos);
-  vec3 expectDir = normalize(mix(vec3(0.0, 1.0, 0.0), toCenter, smoothstep(0.02, 0.35, aGrid.y / 0.90)));
+  // Ensure front face points upward/forward toward player (+Y / +Z)
+  vec3 expectDir = normalize(mix(vec3(0.0, 1.0, 0.0), vec3(0.0, 0.0, 1.0), smoothstep(0.02, 0.35, aGrid.y / 0.90)));
   if (dot(n, expectDir) < 0.0 && aGrid.y <= 0.90) n = -n;
 
   vGrid = aGrid;
   vWorldPos = pos;
   vNormal = n;
   vFaceFrac = clamp(aGrid.y / 0.90, 0.0, 1.0);
-  vArcAngle = aGrid.x * 1.18;
+  vArcAngle = pos.x / 2800.0;
   vRidgePeak = smoothstep(0.96, 1.10, ridgeHeightMod(vArcAngle * 2.0, uTime));
 
   gl_Position = projectionMatrix * viewMatrix * vec4(pos, 1.0);
@@ -252,17 +260,20 @@ void main() {
   float edgeAlpha = uClipWater > 0.5
     ? 1.0
     : smoothstep(0.05, featherTop, vWorldPos.y + edgeNoise * (featherTop * 0.45));
-  float flankAlpha = 1.0 - smoothstep(0.86, 0.995, abs(vGrid.x));
-  float finalAlpha = edgeAlpha * flankAlpha;
-  if (finalAlpha < 0.008) discard;
-
   vec3 N = normalize(vNormal);
   vec3 toCam = cameraPosition - vWorldPos;
   float dist = length(toCam);
   vec3 V = toCam / max(dist, 0.001);
 
-  // NaN-PROOF analytic tangent frame around the curved planetary wave arc!
-  vec3 T = normalize(vec3(cos(vArcAngle), 0.0, sin(vArcAngle)));
+  // Smooth distance & far-flank alpha dissolution in BOTH main pass and planar reflection pass!
+  // (Keep edgeAlpha = 1.0 in reflection pass so the near waterline never leaks sky, while far flanks fade smoothly!)
+  float farFade = 1.0 - smoothstep(4800.0, 15500.0, dist);
+  float endEdgeFade = 1.0 - smoothstep(0.72, 0.985, abs(vGrid.x));
+  float finalAlpha = edgeAlpha * farFade * endEdgeFade;
+  if (finalAlpha < 0.006) discard;
+
+  // Straight planetary wall tangent frame aligned with +X
+  vec3 T = vec3(1.0, 0.0, 0.0);
   vec3 rawB = cross(N, T);
   vec3 B = length(rawB) > 1e-4 ? normalize(rawB) : vec3(0.0, 1.0, 0.0);
   T = normalize(cross(B, N));
@@ -483,12 +494,17 @@ void main() {
   // Concave ocean apron matches ShallowOcean's EXACT fog density (100% seamless RGB handoff!)
   // In the planar reflection pass (uClipWater > 0.5), skip double-fogging since ShallowOcean applies horizonFog!
   float oceanFogAmt = 1.0 - exp(-pow(max(1e-5, dist * uFogDensity), 1.38));
-  float flankHaze = smoothstep(0.45, 1.08, abs(vArcAngle)) * 0.28 * (1.0 - smoothstep(0.15, 0.75, uProgress));
-  float fogScale = mix(0.46, 0.24, smoothstep(0.40, 0.95, uProgress));
-  float wallFogAmt = 1.0 - exp(-pow(max(1e-5, dist * uFogDensity * fogScale), 1.42));
-  float distFog = mix(oceanFogAmt, clamp(wallFogAmt * 0.82 + flankHaze, 0.0, 0.78), smoothstep(0.04, 0.52, vFaceFrac));
+  float fogScale = mix(0.48, 0.28, smoothstep(0.40, 0.95, uProgress));
+  // Boost aerial perspective smoothly past 3.2km so far flanks fade deeply into horizon haze before reaching mesh edge
+  float farBoost = mix(1.0, 1.95, smoothstep(3200.0, 9500.0, dist));
+  float wallFogAmt = 1.0 - exp(-pow(max(1e-5, dist * uFogDensity * fogScale * farBoost), 1.42));
+  float distCap = mix(0.78, 1.0, smoothstep(3000.0, 7200.0, dist));
+  float distFog = mix(oceanFogAmt, clamp(wallFogAmt, 0.0, distCap), smoothstep(0.04, 0.52, vFaceFrac));
   if (uClipWater > 0.5) {
-    distFog *= 0.12;
+    // Near-center reflection stays dark (ShallowOcean applies foreground fog),
+    // while far flanks fog naturally so foreground water never reflects an un-fogged distant cliff!
+    float reflFogKeep = smoothstep(2200.0, 6200.0, dist);
+    distFog *= mix(0.12, 1.0, reflFogKeep);
   }
   col = mix(col, fogCol, clamp(distFog, 0.0, 1.0));
 
@@ -523,38 +539,36 @@ void main() {
   vIsCrest = isCrest;
   vSeed = phase;
 
-  float theta = arcNorm * 0.96;
+  float xPos = arcNorm * 10500.0;
+  float theta = xPos / 2800.0;
   vArcAngle = theta;
-  float arcRadius = max(2800.0, abs(uWaveZ) + 2800.0);
-  float zCenter = uWaveZ + arcRadius;
   float cycle = fract(phase + uTime * (isCrest > 0.5 ? 0.045 : 0.065));
   float fadeLife = sin(cycle * 3.14159);
-  float endTaper = 1.0 - smoothstep(0.74, 0.99, abs(arcNorm));
-  float ridge = ridgeHeightMod(theta * 2.0, uTime) * endTaper;
+  float ridge = ridgeHeightMod(theta * 2.0, uTime);
 
   vec3 center;
   float scale;
   if (isCrest > 0.5) {
     // Wind-blown spindrift mist plumes drifting softly off the monumental wave crest
-    float rCrest = arcRadius + 355.0 - uCurl * 72.0 + cycle * 110.0;
+    float zCrest = uWaveZ - (355.0 - uCurl * 72.0 + cycle * 110.0);
     float peakBoost = smoothstep(0.96, 1.10, ridge);
     center = vec3(
-      sin(theta) * rCrest,
+      xPos,
       uHeight * ridge * (0.94 + spread * 0.08) + cycle * 34.0,
-      zCenter - cos(theta) * rCrest
+      zCrest
     );
     scale = 110.0 + spread * 155.0 + cycle * 50.0;
-    vAlpha = fadeLife * endTaper * (0.042 + peakBoost * 0.070 + uProgress * 0.058);
+    vAlpha = fadeLife * (0.042 + peakBoost * 0.070 + uProgress * 0.058);
   } else {
     // Distant-only delicate horizon wisps — completely faded out when wave is close so ZERO pale seam band forms!
-    float rBase = arcRadius - 25.0 + spread * 75.0 - cycle * 20.0;
+    float zBase = uWaveZ - (-25.0 + spread * 75.0 - cycle * 20.0);
     center = vec3(
-      sin(theta) * rBase,
+      xPos,
       6.0 + spread * 22.0 + cycle * 10.0,
-      zCenter - cos(theta) * rBase
+      zBase
     );
     scale = 75.0 + spread * 100.0 + cycle * 24.0;
-    vAlpha = fadeLife * endTaper * 0.010 * (1.0 - smoothstep(0.15, 0.60, uProgress));
+    vAlpha = fadeLife * 0.010 * (1.0 - smoothstep(0.15, 0.60, uProgress));
   }
 
   vec3 right = vec3(viewMatrix[0][0], viewMatrix[1][0], viewMatrix[2][0]);
@@ -625,7 +639,8 @@ export class MegaWave {
   public readonly mistMesh: THREE.InstancedMesh;
   public readonly uniforms: Record<string, THREE.IUniform>;
   public waveZ = WAVE_START_Z;
-  public currentHeight = 320;
+  public baseHeight = DEFAULT_WAVE_HEIGHT;
+  public currentHeight = DEFAULT_WAVE_HEIGHT;
   public shadowFactor = 0;
   /** 0 = Gargantua fully visible above wave crest, 1 = wave crest completely eclipses Gargantua */
   public eclipseFactor = 0;
@@ -634,7 +649,7 @@ export class MegaWave {
   private currentCurl = 0.28;
 
   constructor() {
-    const geo = this.buildWaveGrid(360, 128);
+    const geo = this.buildWaveGrid(420, 128);
 
     this.uniforms = {
       uTime: { value: 0 },
@@ -731,6 +746,10 @@ export class MegaWave {
     return geo;
   }
 
+  public setBaseHeight(heightMeters: number): void {
+    this.baseHeight = clamp(Math.round(heightMeters), MIN_WAVE_HEIGHT, MAX_WAVE_HEIGHT);
+  }
+
   public getWaveDistance(targetZ = 0): number {
     return Math.max(0, targetZ - this.waveZ);
   }
@@ -746,25 +765,18 @@ export class MegaWave {
    * Gargantua's luminous disk angular span.
    */
   private computeGargantuaEclipse(observerPos: THREE.Vector3, time: number): void {
-    const arcRadius = Math.max(2800, Math.abs(this.waveZ) + 2800);
-    const zCenter = this.waveZ + arcRadius;
     // Crest peak sits at f = 1.0 (s = 0.90) in WAVE_VERT
     const rOffset = 355 - this.currentCurl * 72;
-    const totalR = arcRadius + rOffset;
+    const crestZ = this.waveZ - rOffset;
+    const dz = crestZ - observerPos.z;
 
-    const dx = observerPos.x;
-    const dz = observerPos.z - zCenter;
-    const b = dx * GARG_UX + dz * GARG_UZ;
-    const c = dx * dx + dz * dz - totalR * totalR;
-    const disc = b * b - c;
-
-    if (disc <= 0 || c >= 0) {
+    if (dz >= 0 || Math.abs(GARG_UZ) < 1e-4) {
       this.eclipseFactor = 1;
       this.eclipseRim = 0;
       return;
     }
 
-    const horizDist = -b + Math.sqrt(disc);
+    const horizDist = dz / GARG_UZ;
     if (horizDist <= 1) {
       this.eclipseFactor = 1;
       this.eclipseRim = 0;
@@ -772,12 +784,9 @@ export class MegaWave {
     }
 
     const hitX = observerPos.x + GARG_UX * horizDist;
-    const hitZ = observerPos.z + GARG_UZ * horizDist;
-    const theta = Math.atan2(hitX, zCenter - hitZ);
-    const gX = theta / 1.18;
-    const endTaper = 1 - smoothstep(0.74, 0.99, Math.abs(gX));
+    const theta = hitX / 2800;
     const ridgeMod = ridgeHeightModJs(theta * 2.0, time);
-    const crestY = 0.04 + this.currentHeight * ridgeMod * endTaper;
+    const crestY = 0.04 + this.currentHeight * ridgeMod;
 
     const crestElev = Math.atan2(crestY - observerPos.y, horizDist);
     // Gargantua luminous accretion ring spans roughly [GARG_ELEV - 0.052, GARG_ELEV + 0.036] rad
@@ -798,7 +807,7 @@ export class MegaWave {
     this.waveZ = WAVE_START_Z + (WAVE_IMPACT_Z - WAVE_START_Z) * accelCurve;
 
     const progress = accelCurve;
-    this.currentHeight = 320 + progress * 255;
+    this.currentHeight = this.baseHeight + progress * (this.baseHeight * (255 / 320));
     const curl = 0.26 + smoothstep(0.18, 0.96, progress) * 0.78;
     this.currentCurl = curl;
     const dist = this.getWaveDistance(0);

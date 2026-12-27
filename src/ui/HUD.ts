@@ -1,11 +1,15 @@
 import {
+  DEFAULT_WAVE_HEIGHT,
   HudState,
   MAX_MISSION_DURATION,
+  MAX_WAVE_HEIGHT,
   MIN_MISSION_DURATION,
+  MIN_WAVE_HEIGHT,
   MISSION_DURATION_PRESETS,
   PART_DEFINITIONS,
   QualityTier,
   TOTAL_MISSION_TIME,
+  WAVE_HEIGHT_PRESETS,
 } from '../types';
 
 export interface HUDCallbacks {
@@ -14,6 +18,7 @@ export interface HUDCallbacks {
   onReturnTitle: () => void;
   onTogglePause: () => void;
   onSetDuration: (seconds: number) => void;
+  onSetWaveHeight: (meters: number) => void;
   onToggleQuality: (q: QualityTier) => void;
   onToggleMute: () => void;
 }
@@ -69,8 +74,12 @@ export class HUD {
   private durationReadouts: HTMLElement[] = [];
   private durationSliders: HTMLInputElement[] = [];
   private durationPresetBtns: HTMLButtonElement[] = [];
+  private waveHeightReadouts: HTMLElement[] = [];
+  private waveHeightSliders: HTMLInputElement[] = [];
+  private waveHeightPresetBtns: HTMLButtonElement[] = [];
   private lastQuality: QualityTier = 'ultra';
   private lastDuration = -1;
+  private lastWaveHeight = -1;
   private lastPhase = '';
 
   constructor(root: HTMLElement, private readonly cb: HUDCallbacks) {
@@ -117,9 +126,12 @@ export class HUD {
     this.endSubEl = this.root.querySelector('#mp-end-sub')!;
     this.endStatsEl = this.root.querySelector('#mp-end-stats')!;
     this.warnVignetteEl = this.root.querySelector('#mp-warn-vignette')!;
-    this.durationReadouts = Array.from(this.root.querySelectorAll<HTMLElement>('.mp-dur-readout'));
-    this.durationSliders = Array.from(this.root.querySelectorAll<HTMLInputElement>('.mp-dur-slider'));
-    this.durationPresetBtns = Array.from(this.root.querySelectorAll<HTMLButtonElement>('.mp-dur-btn'));
+    this.durationReadouts = Array.from(this.root.querySelectorAll<HTMLElement>('.mp-dur-readout:not(.mp-wave-readout)'));
+    this.durationSliders = Array.from(this.root.querySelectorAll<HTMLInputElement>('.mp-dur-slider:not(.mp-wave-slider)'));
+    this.durationPresetBtns = Array.from(this.root.querySelectorAll<HTMLButtonElement>('.mp-dur-btn:not(.mp-wave-btn)'));
+    this.waveHeightReadouts = Array.from(this.root.querySelectorAll<HTMLElement>('.mp-wave-readout'));
+    this.waveHeightSliders = Array.from(this.root.querySelectorAll<HTMLInputElement>('.mp-wave-slider'));
+    this.waveHeightPresetBtns = Array.from(this.root.querySelectorAll<HTMLButtonElement>('.mp-wave-btn'));
 
     this.root.querySelector('#mp-start-btn')!.addEventListener('click', () => this.cb.onStart());
     this.root.querySelector('#mp-retry-btn')!.addEventListener('click', () => this.cb.onRetry());
@@ -148,6 +160,18 @@ export class HUD {
         if (Number.isFinite(sec)) this.cb.onSetDuration(sec);
       });
     }
+    for (const btn of this.waveHeightPresetBtns) {
+      btn.addEventListener('click', () => {
+        const meters = Number(btn.dataset.wave);
+        if (Number.isFinite(meters)) this.cb.onSetWaveHeight(meters);
+      });
+    }
+    for (const slider of this.waveHeightSliders) {
+      slider.addEventListener('input', () => {
+        const meters = Number(slider.value);
+        if (Number.isFinite(meters)) this.cb.onSetWaveHeight(meters);
+      });
+    }
   }
 
   public setVisible(v: boolean): void {
@@ -172,6 +196,24 @@ export class HUD {
     `;
   }
 
+  private buildWaveHeightControlMarkup(): string {
+    const presetBtns = WAVE_HEIGHT_PRESETS.map(
+      (m) => `<button class="mp-dur-btn mp-wave-btn${m === DEFAULT_WAVE_HEIGHT ? ' active' : ''}" data-wave="${m}">${m}M</button>`
+    ).join('');
+    return `
+      <div class="mp-dur-panel mp-wave-panel">
+        <div class="mp-dur-hdr">
+          <span class="mp-dur-label">WAVE HEIGHT (BASE)</span>
+          <span class="mp-dur-readout mp-wave-readout">${DEFAULT_WAVE_HEIGHT}m</span>
+        </div>
+        <div class="mp-dur-row">
+          <div class="mp-dur-presets">${presetBtns}</div>
+          <input class="mp-dur-slider mp-wave-slider" type="range" min="${MIN_WAVE_HEIGHT}" max="${MAX_WAVE_HEIGHT}" step="10" value="${DEFAULT_WAVE_HEIGHT}" aria-label="Base wave height in meters" />
+        </div>
+      </div>
+    `;
+  }
+
   private buildMarkup(): string {
     const sysRows = PART_DEFINITIONS.map(
       (d) => `
@@ -183,6 +225,7 @@ export class HUD {
       </div>`
     ).join('');
     const durationMarkup = this.buildDurationControlMarkup();
+    const waveHeightMarkup = this.buildWaveHeightControlMarkup();
 
     return `
       <div id="mp-warn-vignette"></div>
@@ -207,6 +250,7 @@ export class HUD {
             </div>
           </div>
           ${durationMarkup}
+          ${waveHeightMarkup}
           <div class="mp-controls-strip">
             <span><b>WASD</b> WADE</span>
             <span><b>SHIFT</b> SURGE / RCS DASH</span>
@@ -324,6 +368,7 @@ export class HUD {
           <h2 class="mp-pause-title">PAUSED</h2>
           <div id="mp-pause-meta" class="mp-pause-meta">REMAINING 05:00.00  //  SYSTEMS 0/5</div>
           ${durationMarkup}
+          ${waveHeightMarkup}
           <div class="mp-pause-actions">
             <button id="mp-resume-btn" class="mp-btn-primary">RESUME</button>
             <button id="mp-pause-restart-btn" class="mp-btn-secondary">RESTART</button>
@@ -688,7 +733,10 @@ export class HUD {
         color: rgba(206, 224, 236, 0.82); margin-bottom: 16px; font-variant-numeric: tabular-nums;
       }
       .mp-pause-box .mp-dur-panel {
-        margin: 0 auto 22px; text-align: left;
+        margin: 0 auto 12px; text-align: left;
+      }
+      .mp-pause-box .mp-wave-panel {
+        margin-bottom: 22px;
       }
       .mp-pause-actions {
         display: flex; justify-content: center; flex-wrap: wrap; gap: 12px;
@@ -742,6 +790,21 @@ export class HUD {
       }
       for (const btn of this.durationPresetBtns) {
         btn.classList.toggle('active', Number(btn.dataset.dur) === Math.round(s.missionDuration));
+      }
+    }
+
+    if (s.baseWaveHeight !== this.lastWaveHeight) {
+      this.lastWaveHeight = s.baseWaveHeight;
+      const rounded = Math.round(s.baseWaveHeight);
+      const label = `${rounded}m`;
+      for (const el of this.waveHeightReadouts) el.textContent = label;
+      for (const slider of this.waveHeightSliders) {
+        if (Number(slider.value) !== rounded) {
+          slider.value = String(rounded);
+        }
+      }
+      for (const btn of this.waveHeightPresetBtns) {
+        btn.classList.toggle('active', Number(btn.dataset.wave) === rounded);
       }
     }
 

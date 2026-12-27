@@ -45,11 +45,8 @@ void main() {
   float s2 = (exp(sin(p2) - 1.0) - 0.52) * 0.007;
   float s3 = (exp(sin(p3) - 1.0) - 0.52) * 0.004;
 
-  // Arc-synchronized tidal drawdown in front of MegaWave (keeps ocean cleanly flush under wave's concave apron!)
-  float waveR = max(2800.0, abs(uWaveZ) + 2800.0);
-  float zCenter = uWaveZ + waveR;
-  float arcDist = length(wp.xz - vec2(0.0, zCenter));
-  float distToWave = max(0.0, waveR - arcDist);
+  // Straight-front tidal drawdown in front of MegaWave (keeps ocean cleanly flush under wave's concave apron!)
+  float distToWave = max(0.0, wp.z - uWaveZ);
   float drawdownDip = -uDrawDown * 0.05 * smoothstep(25.0, 220.0, distToWave);
 
   vec2 simUv = (xz - uSimCenter) / uSimSpan + 0.5;
@@ -447,11 +444,8 @@ void main() {
   }
   vec3 skyRefl = evalOvercastSkyRefl(R, uHorizonColor, uGargantuaDir, uWaveShadow, uEclipse);
 
-  // Distance to curved planetary MegaWave arc (used to preserve real dark wave reflections & trough occlusion!)
-  float waveR = max(2800.0, abs(uWaveZ) + 2800.0);
-  float zCenter = uWaveZ + waveR;
-  float arcDist = length(vWorldPos.xz - vec2(0.0, zCenter));
-  float distToWaveRaw = max(0.0, waveR - arcDist);
+  // Distance to straight planetary MegaWave front (used to preserve real dark wave reflections & trough occlusion!)
+  float distToWaveRaw = max(0.0, vWorldPos.z - uWaveZ);
   // Smooth proximity weight approaching the foot of the towering MegaWave wall
   float waveFootProx = exp(-distToWaveRaw / 340.0);
 
@@ -599,7 +593,7 @@ void main() {
   float azimGlow = pow(clamp(dot(viewHoriz, gargHoriz), 1e-5, 1.0), 4.0) * (1.0 - uWaveShadow * 0.55) * gargVis;
   vec3 horizonFog = mix(uHorizonColor, uHorizonColor * vec3(0.68, 0.74, 0.81), uWaveShadow * 0.52);
   horizonFog += vec3(0.10, 0.085, 0.062) * azimGlow;
-  float behindWave = max(0.0, arcDist - waveR);
+  float behindWave = max(0.0, uWaveZ - vWorldPos.z);
   float fogDist = max(0.0, dist - behindWave);
   float fogAmt = 1.0 - exp(-pow(max(1e-5, fogDist * uFogDensity), 1.38));
   col = mix(col, horizonFog, clamp(fogAmt, 0.0, 1.0));

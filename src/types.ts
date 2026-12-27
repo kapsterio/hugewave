@@ -40,6 +40,10 @@ export const TOTAL_MISSION_TIME = 300; // 5 minutes default
 export const MIN_MISSION_DURATION = 60; // 1 minute
 export const MAX_MISSION_DURATION = 1800; // 30 minutes
 export const MISSION_DURATION_PRESETS = [120, 180, 300, 480, 600] as const;
+export const DEFAULT_WAVE_HEIGHT = 320; // meters base height (scales to ~575m at impact)
+export const MIN_WAVE_HEIGHT = 120;
+export const MAX_WAVE_HEIGHT = 900;
+export const WAVE_HEIGHT_PRESETS = [160, 240, 320, 480, 650] as const;
 export const WATER_SURFACE_Y = 0.0;
 export const SEABED_Y = -0.34;
 export const WAVE_START_Z = -2400;
@@ -159,6 +163,7 @@ export interface HudState {
   earthYearsLost: number;
   waveDistance: number;
   waveHeight: number;
+  baseWaveHeight: number;
   installedCount: number;
   carriedPartId: PartId | null;
   parts: PartRuntimeState[];
@@ -203,6 +208,7 @@ export interface DebugBridgeAPI {
   setPaused: (paused: boolean) => void;
   togglePause: () => void;
   setMissionDuration: (seconds: number) => void;
+  setWaveHeight: (heightMeters: number) => void;
   setTimeRemaining: (seconds: number) => void;
   setCameraOverride: (pos: [number, number, number], lookAt: [number, number, number]) => void;
   clearCameraOverride: () => void;
