@@ -42,9 +42,11 @@ void main() {
   float s2 = (exp(sin(p2) - 1.0) - 0.52) * 0.007;
   float s3 = (exp(sin(p3) - 1.0) - 0.52) * 0.004;
 
-  // Gentle suction ramp merging seamlessly into Mega-Wave leading tangent!
-  float distToWave = max(0.0, wp.z - uWaveZ);
-  float toeRamp = exp(-distToWave * 0.014) * 0.65;
+  // Arc-synchronized tidal drawdown in front of MegaWave (keeps ocean cleanly flush under wave's concave apron!)
+  float waveR = max(2800.0, abs(uWaveZ) + 2800.0);
+  float zCenter = uWaveZ + waveR;
+  float arcDist = length(wp.xz - vec2(0.0, zCenter));
+  float distToWave = max(0.0, waveR - arcDist);
   float drawdownDip = -uDrawDown * 0.05 * smoothstep(25.0, 220.0, distToWave);
 
   vec2 simUv = (xz - uSimCenter) / uSimSpan + 0.5;
@@ -59,7 +61,7 @@ void main() {
     surgeBore = uSurgeStrength * 0.92 * exp(-pow(surgeDz / width, 2.0)) * chop;
   }
 
-  float h = s1 + s2 + s3 + toeRamp + drawdownDip + simH + surgeBore;
+  float h = s1 + s2 + s3 + drawdownDip + simH + surgeBore;
   wp.y += h;
 
   vWorldPos = wp.xyz;
@@ -205,7 +207,7 @@ void addWaveOctave(
   float fpX = abs(dot(dPdx, dir));
   float fpY = abs(dot(dPdy, dir));
   float dirFootprint = max(fpX, fpY * 0.72);
-  float nyq = exp(-pow(dirFootprint * freq * 0.21, 1.55));
+  float nyq = exp(-pow(max(1e-5, dirFootprint * freq * 0.21), 1.55));
   float effSlope = freq * amp * gustMod;
   // Energy conservation: filtered subpixel wave variance smoothly widens GGX specular roughness
   filteredVar += (1.0 - nyq) * effSlope * effSlope;
@@ -269,7 +271,7 @@ WaveSample evalMillerOcean(vec2 xz, vec2 simUv, float dist, vec2 dPdx, vec2 dPdy
 
   // Anisotropic choppy wavelet breakup via analytic gradient noise (~2.1:1 horizontal lens aspect ratio — organic, never striped!)
   float fpAniso1 = max(length(dPdx * vec2(1.25, 2.65)), length(dPdy * vec2(1.25, 2.65)) * 0.72);
-  float nyqCap1 = exp(-pow(fpAniso1 * 0.25, 1.45));
+  float nyqCap1 = exp(-pow(max(1e-5, fpAniso1 * 0.25), 1.45));
   if (nyqCap1 > 0.015) {
     vec2 s1 = vec2(1.25, 2.65);
     vec3 n1 = gnoiseGrad(xz * s1 + vec2(uTime * 0.28, -uTime * 0.88) + ws.grad * 0.30);
@@ -282,7 +284,7 @@ WaveSample evalMillerOcean(vec2 xz, vec2 simUv, float dist, vec2 dPdx, vec2 dPdy
   ws.filteredVar += (1.0 - nyqCap1) * 0.046;
 
   float fpAniso2 = max(length(dPdx * vec2(3.1, 6.2)), length(dPdy * vec2(3.1, 6.2)) * 0.72);
-  float nyqCap2 = exp(-pow(fpAniso2 * 0.27, 1.45));
+  float nyqCap2 = exp(-pow(max(1e-5, fpAniso2 * 0.27), 1.45));
   if (nyqCap2 > 0.015) {
     vec2 s2 = vec2(3.1, 6.2);
     vec3 n2 = gnoiseGrad(xz * s2 + vec2(-uTime * 0.52, -uTime * 1.45));
@@ -295,7 +297,7 @@ WaveSample evalMillerOcean(vec2 xz, vec2 simUv, float dist, vec2 dPdx, vec2 dPdy
 
   // Razor-sharp foreground micro-capillary facets for crisp close-up ripples & sparkling pinpoint glints!
   float fpAniso3 = max(length(dPdx * vec2(7.5, 13.8)), length(dPdy * vec2(7.5, 13.8)) * 0.72);
-  float nyqCap3 = exp(-pow(fpAniso3 * 0.28, 1.45)) * (1.0 - smoothstep(10.0, 72.0, dist));
+  float nyqCap3 = exp(-pow(max(1e-5, fpAniso3 * 0.28), 1.45)) * (1.0 - smoothstep(10.0, 72.0, dist));
   if (nyqCap3 > 0.015) {
     vec2 s3 = vec2(7.5, 13.8);
     vec3 n3 = gnoiseGrad(xz * s3 + vec2(uTime * 0.88, -uTime * 2.15));
@@ -331,15 +333,15 @@ vec3 evalOvercastSkyRefl(vec3 R, vec3 horizonCol, vec3 gargDir, float waveShadow
   vec3 horizLin = mix(horizonCol, horizonCol * vec3(0.68, 0.74, 0.81), waveShadow * 0.52);
 
   // Luminous pale misty overcast sky near horizon -> cool slate overhead
-  vec3 sky = mix(horizLin * 0.98, zenithCol, pow(elev, 0.48));
+  vec3 sky = mix(horizLin * 0.98, zenithCol, pow(max(1e-5, elev), 0.48));
 
   // Broad warm-champagne atmospheric scattering glow around Gargantua's sky break (fills the glitter corridor!)
   vec3 gDir = normalize(gargDir);
-  float cosG = clamp(dot(R, gDir), 0.0, 1.0);
+  float cosG = clamp(dot(R, gDir), 1e-5, 1.0);
   // Azimuthal horizon glow spread so the reflected sheen stretches gracefully across the water
-  vec3 rHoriz = normalize(vec3(R.x, 0.0, R.z));
+  vec3 rHoriz = normalize(vec3(R.x, 0.0, R.z) + vec3(0.0, 0.0, 1e-5));
   vec3 gHoriz = normalize(vec3(gDir.x, 0.0, gDir.z));
-  float cosAz = clamp(dot(rHoriz, gHoriz), 0.0, 1.0);
+  float cosAz = clamp(dot(rHoriz, gHoriz), 1e-5, 1.0);
   float wideGlow = pow(cosG, 4.5) * 0.52 + pow(cosG, 18.0) * 0.62 + pow(cosAz, 10.0) * exp(-abs(R.y - 0.14) * 4.5) * 0.42;
   sky += vec3(1.00, 0.94, 0.82) * wideGlow * (1.0 - waveShadow * 0.56) * smoothstep(-0.04, 0.12, R.y);
   return sky;
@@ -366,8 +368,8 @@ void main() {
   // Near-facing back slopes (larger NdotV) -> LOW Fresnel -> deep dark slate troughs!
   // Far/sky-facing front slopes (small NdotV) -> HIGH Fresnel -> bright silver-ivory sky highlights!
   float rawNdotV = dot(N, V);
-  float NdotV = clamp(rawNdotV, 0.001, 1.0);
-  float fresnel = clamp(0.022 + 0.96 * pow(1.0 - NdotV, 4.4), 0.022, 0.975);
+  float NdotV = clamp(rawNdotV, 0.001, 0.9999);
+  float fresnel = clamp(0.022 + 0.96 * pow(max(1e-5, 1.0 - NdotV), 4.4), 0.022, 0.975);
   fresnel *= mix(1.0, 0.88, subRough * 2.0);
 
   // --- REAL-TIME DEPTH-BASED UNDERWATER REFRACTION (underwater-clipped pass -> ZERO above-water bleed!) ---
@@ -392,14 +394,14 @@ void main() {
   float cFade = (1.0 - smoothstep(8.0, 38.0, dist)) * smoothstep(0.02, 0.20, thickness) * (1.0 - smoothstep(0.95, 2.6, thickness));
   float caustA = gnoise(vWorldPos.xz * 2.15 + N.xz * 1.15 + vec2(uTime * 0.34, -uTime * 0.24));
   float caustB = gnoise(vWorldPos.xz * 3.85 - N.xz * 0.90 - vec2(uTime * 0.28, uTime * 0.36));
-  float caustics = pow(clamp(1.0 - abs(caustA + caustB) * 1.10, 0.0, 1.0), 5.4);
+  float caustics = pow(clamp(1.0 - abs(caustA + caustB) * 1.10, 1e-5, 1.0), 5.4);
   refrCol += vec3(0.028, 0.038, 0.044) * caustics * cFade * (1.0 - uWaveShadow * 0.58);
 
   // Deep cold Interstellar slate-steel water body + Beer-Lambert absorption + crisp trough self-shadowing
   float troughAO = mix(0.56, 1.15, smoothstep(-0.075, 0.085, ws.height));
   vec3 scatterTint = mix(vec3(0.011, 0.022, 0.032), vec3(0.006, 0.013, 0.019), uWaveShadow * 0.60);
   vec3 L = normalize(uGargantuaDir + vec3(0.0, 0.12, 0.0));
-  float sss = pow(clamp(dot(V, -L + N * 0.45), 0.0, 1.0), 3.0) * ws.crestMask * (1.0 - smoothstep(8.0, 85.0, dist));
+  float sss = pow(clamp(dot(V, -L + N * 0.45), 1e-5, 1.0), 3.0) * ws.crestMask * (1.0 - smoothstep(8.0, 85.0, dist));
   scatterTint += vec3(0.014, 0.024, 0.028) * sss * (1.0 - uWaveShadow * 0.65);
 
   vec3 transmittance = exp(-thickness * vec3(2.15, 1.60, 1.38));
@@ -430,16 +432,33 @@ void main() {
   }
   vec3 skyRefl = evalOvercastSkyRefl(R, uHorizonColor, uGargantuaDir, uWaveShadow);
 
-  // Preserve grounded dark reflections of Ranger hull, debris & astronaut boots up close;
-  // blend in wave-tilted overcast sky + Gargantua scatter glow across open sea so no dark black-hole circle mars the glitter path!
+  // Distance to curved planetary MegaWave arc (used to preserve real dark wave reflections & trough occlusion!)
+  float waveR = max(2800.0, abs(uWaveZ) + 2800.0);
+  float zCenter = uWaveZ + waveR;
+  float arcDist = length(vWorldPos.xz - vec2(0.0, zCenter));
+  float distToWaveRaw = max(0.0, waveR - arcDist);
+  // Smooth proximity weight approaching the foot of the towering MegaWave wall
+  float waveFootProx = exp(-distToWaveRaw / 340.0);
+
+  // Preserve grounded dark reflections of Ranger hull, debris & astronaut boots up close,
+  // AND preserve the real dark planar reflection of the looming MegaWave near its foot
+  // (instead of overwriting it with bright open horizon sky, which caused a fake bright strip at the wave base!)
   float planarLum = dot(planarRefl, vec3(0.2126, 0.7152, 0.0722));
   float skyLum = dot(skyRefl, vec3(0.2126, 0.7152, 0.0722));
   vec3 gDirN = normalize(uGargantuaDir);
-  float inBhVoidCone = pow(clamp(dot(R, gDirN), 0.0, 1.0), 18.0);
+  float inBhVoidCone = pow(clamp(dot(R, gDirN), 1e-5, 1.0), 18.0);
   float darkObjectMask = (1.0 - smoothstep(6.0, 68.0, dist)) * smoothstep(skyLum * 0.78, skyLum * 0.16, planarLum) * (1.0 - inBhVoidCone * 0.85);
+  // Detect when the reflected ray actually hits the dark looming MegaWave wall rather than bright sky
+  float waveReflDark = smoothstep(skyLum * 0.85, skyLum * 0.35, planarLum) * waveFootProx * (1.0 - inBhVoidCone * 0.65);
   float skyFacetBlend = clamp(0.38 + smoothstep(0.06, 0.36, R.y) * 0.28 + smoothstep(42.0, 220.0, dist) * 0.24 + inBhVoidCone * 0.42, 0.0, 0.84);
   skyFacetBlend *= (1.0 - darkObjectMask * 0.82);
+  skyFacetBlend *= (1.0 - waveFootProx * 0.94);
+  skyFacetBlend *= (1.0 - waveReflDark * 0.75);
   vec3 reflCol = mix(planarRefl, skyRefl, skyFacetBlend);
+
+  // Softly darken water trough directly under the towering MegaWave's shadow/occlusion
+  float waveTroughShade = mix(1.0, 0.68, waveFootProx * smoothstep(0.05, 0.85, 1.0 - clamp(distToWaveRaw / 420.0, 0.0, 1.0)) * (0.45 + 0.55 * uWaveShadow));
+  reflCol *= waveTroughShade;
 
   // Wavelet-crest sky exposure vs dark shadowed troughs (high-contrast metallic-slate liquid texture!)
   reflCol *= mix(0.68, 1.16, smoothstep(-0.08, 0.08, ws.height));
@@ -449,7 +468,8 @@ void main() {
 
   // --- ICONIC MILLER'S PLANET GARGANTUA SHIMMERING SILVER-GOLD GLITTER CORRIDOR ---
   // Multi-lobe GGX microfacet glitter: wide pale-champagne haze sheen + crisp horizontal wave dashes + razor-sharp foreground sparkles!
-  float sunVis = 1.0 - uWaveShadow * 0.65;
+  // Smoothly eclipsed right inside the shadow trough directly beneath the looming MegaWave!
+  float sunVis = (1.0 - uWaveShadow * 0.65) * (1.0 - waveFootProx * (0.42 + 0.45 * uWaveShadow));
   float rBroad = clamp(0.24 + subRough * 0.62, 0.18, 0.50);
   float rMid   = clamp(0.078 + subRough * 0.38, 0.062, 0.28);
   float rSharp = clamp(0.022 + subRough * 0.20, 0.018, 0.14);
@@ -502,13 +522,12 @@ void main() {
     foamMask = max(foamMask, smoothstep(0.68, 0.90, st) * uDrawDown * 0.30 * (1.0 - smoothstep(14.0, 240.0, dist)));
   }
 
-  // Wide organic noisy surf apron synced to gentle planetary wave arc (ZERO straight 1px white horizon laser!)
-  float waveR = max(2800.0, abs(uWaveZ) + 2800.0);
-  float zCenter = uWaveZ + waveR;
-  float arcDist = length(vWorldPos.xz - vec2(0.0, zCenter));
-  float distToWave = max(0.0, waveR - arcDist) + gnoise(vWorldPos.xz * 0.018) * 36.0;
-  float toeNoise = gnoise(vec2(vWorldPos.x * 0.045, distToWave * 0.065 - uTime * 0.65)) * 0.5 + 0.5;
-  float toeFoam = smoothstep(0.0, 26.0, distToWave) * exp(-distToWave * 0.014) * smoothstep(0.34, 0.82, toeNoise) * 0.48;
+  // Subtle organic tidal-suction froth wisps synced to planetary wave arc (broken & localized so ZERO horizon bar!)
+  float distToWave = distToWaveRaw + gnoise(vWorldPos.xz * 0.015) * 48.0;
+  float toeNoise = gnoise(vec2(vWorldPos.x * 0.055, distToWave * 0.045 - uTime * 0.60)) * 0.5 + 0.5;
+  float toeBreakup = gnoise(vWorldPos.xz * 0.024 + vec2(3.1, -uTime * 0.15)) * 0.5 + 0.5;
+  float toeDistFade = 1.0 - smoothstep(140.0, 480.0, dist);
+  float toeFoam = smoothstep(0.0, 44.0, distToWave) * exp(-distToWave * 0.010) * smoothstep(0.50, 0.88, toeNoise * 0.65 + toeBreakup * 0.35) * 0.22 * toeDistFade;
   foamMask = max(foamMask, toeFoam);
 
   // Rolling 3D Precursor Surge Bore — dark turbulent wave face + lacy breaking whitewater ridge
@@ -548,15 +567,15 @@ void main() {
   }
 
   // EXACT unified horizon fog matching SkyGargantua & MegaWave identically, with subtle warm atmospheric scatter along Gargantua azimuth
-  vec3 viewHoriz = normalize(vec3(-V.x, 0.0, -V.z));
+  vec3 viewHoriz = normalize(vec3(-V.x, 0.0, -V.z) + vec3(0.0, 0.0, 1e-5));
   vec3 gargHoriz = normalize(vec3(uGargantuaDir.x, 0.0, uGargantuaDir.z));
-  float azimGlow = pow(clamp(dot(viewHoriz, gargHoriz), 0.0, 1.0), 4.0) * (1.0 - uWaveShadow * 0.55);
+  float azimGlow = pow(clamp(dot(viewHoriz, gargHoriz), 1e-5, 1.0), 4.0) * (1.0 - uWaveShadow * 0.55);
   vec3 horizonFog = mix(uHorizonColor, uHorizonColor * vec3(0.68, 0.74, 0.81), uWaveShadow * 0.52);
   horizonFog += vec3(0.10, 0.085, 0.062) * azimGlow;
-  float fogAmt = 1.0 - exp(-pow(dist * uFogDensity, 1.38));
+  float fogAmt = 1.0 - exp(-pow(max(1e-5, dist * uFogDensity), 1.38));
   col = mix(col, horizonFog, clamp(fogAmt, 0.0, 1.0));
 
-  gl_FragColor = vec4(col, 1.0);
+  gl_FragColor = vec4(clamp(col, vec3(0.0), vec3(10.0)), 1.0);
 }
 `;
 
