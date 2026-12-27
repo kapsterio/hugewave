@@ -109,20 +109,21 @@ vec3 evalWave(vec2 g) {
   float backT = clamp((s - 0.90) / 0.10, 0.0, 1.0);
 
   // True concave hydrodynamic tidal profile: starts tangent (0° slope!) flush with ocean at f=0,
-  // sweeping smoothly upward through a concave ski-ramp into the towering vertical wall and rolling crest!
+  // sweeping smoothly upward through an ultra-gradual concave ski-ramp into the towering wall and rolling crest!
   float sinF = max(1e-5, sin(f * 1.5707963));
-  float riseCurve = pow(sinF, 2.35);
+  float riseCurve = pow(sinF, 2.55);
   float y = 0.04 + peakH * riseCurve;
-  // In planar reflection pass, extend the leading toe slightly below y=0 so vertical reflection blur
-  // NEVER samples bright horizon sky leaking underneath the wave base!
+  // In planar reflection pass, extend the leading toe well below y=0 (scaled with distance!)
+  // so ShallowOcean's vertical reflection blur (blurY) NEVER samples bright SkyGargantua underneath the wave base!
   if (uClipWater > 0.5) {
-    y -= (1.0 - smoothstep(0.0, 0.08, f)) * 4.0;
+    float reflSkirt = max(28.0, abs(uWaveZ) * 0.075);
+    y -= (1.0 - smoothstep(0.0, 0.08, f)) * reflSkirt;
   }
   // Smooth continuous tuck downward behind crest lip (matches exact peakH at backT = 0 -> ZERO cliff!)
   y -= pow(max(1e-5, backT), 1.15) * (peakH * 0.42 + 80.0);
 
   // Broad sweeping concave apron extending cleanly from uWaveZ back into the curling wall
-  float baseSweep = f * 265.0 + pow(max(1e-5, f), 1.55) * 65.0;
+  float baseSweep = f * 290.0 + pow(max(1e-5, f), 1.55) * 65.0;
   float curlForward = pow(max(1e-5, (f - 0.50) / 0.50), 2.25) * uCurl * 72.0;
   float rOffset = baseSweep - curlForward + backT * 145.0;
 
@@ -185,31 +186,70 @@ varying float vRidgePeak;
 
 ${GLSL_NOISE}
 
-// Matching overcast Miller's Planet sky reflection for seamless sea-to-wave concave foot continuity
-vec3 evalWaveSkyRefl(vec3 R, vec3 horizonCol, vec3 gargDir, float waveShadow) {
-  float elev = clamp(R.y, 0.0, 1.0);
-  vec3 zenithCol = vec3(0.055, 0.078, 0.098);
-  vec3 horizLin = mix(horizonCol, horizonCol * vec3(0.68, 0.74, 0.81), waveShadow * 0.52);
-  vec3 sky = mix(horizLin * 0.98, zenithCol, pow(max(1e-5, elev), 0.48));
-  vec3 gDir = normalize(gargDir);
-  float cosG = clamp(dot(R, gDir), 1e-5, 1.0);
-  vec3 rHoriz = normalize(vec3(R.x, 0.0, R.z) + vec3(0.0, 0.0, 1e-5));
-  vec3 gHoriz = normalize(vec3(gDir.x, 0.0, gDir.z));
-  float cosAz = clamp(dot(rHoriz, gHoriz), 1e-5, 1.0);
-  float wideGlow = pow(cosG, 4.5) * 0.52 + pow(cosG, 18.0) * 0.62 + pow(cosAz, 10.0) * exp(-abs(R.y - 0.14) * 4.5) * 0.42;
-  sky += vec3(1.00, 0.94, 0.82) * wideGlow * (1.0 - waveShadow * 0.56) * smoothstep(-0.04, 0.12, R.y);
-  return sky;
+// Physically-based GGX microfacet specular (identical to ShallowOcean for seamless ripple glints!)
+float wGgxSpec(vec3 N, vec3 V, vec3 L, float rough) {
+  vec3 H = normalize(L + V);
+  float NdotH = max(dot(N, H), 0.0);
+  float NdotV = max(dot(N, V), 0.001);
+  float NdotL = max(dot(N, L), 0.001);
+  float a = rough * rough;
+  float a2 = a * a;
+  float denom = NdotH * NdotH * (a2 - 1.0) + 1.0;
+  float D = a2 / (3.14159265 * denom * denom);
+  float k = (rough + 1.0);
+  k = (k * k) * 0.125;
+  float Gv = NdotV / (NdotV * (1.0 - k) + k);
+  float Gl = NdotL / (NdotL * (1.0 - k) + k);
+  return (D * Gv * Gl) / max(4.0 * NdotV * NdotL, 0.001);
+}
+
+// Identical trochoidal wind-wavelet octave to ShallowOcean so ocean ripples flow seamlessly UP the mega-wave apron!
+void addApronWaveOctave(
+  inout vec2 p,
+  vec2 dir,
+  float freq,
+  float amp,
+  float speed,
+  float phaseOff,
+  float warpAmt,
+  vec2 dPdx,
+  vec2 dPdy,
+  float gustMod,
+  inout vec2 grad,
+  inout float height,
+  inout float filteredVar
+) {
+  float fpX = abs(dot(dPdx, dir));
+  float fpY = abs(dot(dPdy, dir));
+  float dirFootprint = max(fpX, fpY * 0.72);
+  float nyq = exp(-pow(max(1e-5, dirFootprint * freq * 0.21), 1.55));
+  float effSlope = freq * amp * gustMod;
+  filteredVar += (1.0 - nyq) * effSlope * effSlope;
+  if (nyq < 0.015) return;
+
+  float ph = dot(p, dir) * freq - uTime * speed + phaseOff;
+  float s = sin(ph);
+  float c = cos(ph);
+  float w = exp(s - 1.0);
+  float w2 = w * w;
+  float shape = mix(w, w2, 0.35);
+  float dShape = c * mix(w, 2.0 * w2, 0.35);
+
+  float wAmp = amp * gustMod * nyq;
+  height += (shape - 0.42) * wAmp;
+  grad += dir * (dShape * freq * wAmp);
+  p -= dir * (dShape * warpAmt * nyq);
 }
 
 void main() {
   // Smooth organic feathered leading edge STRICTLY below eye height (y < camera.y),
   // so ONLY ShallowOcean is ever behind the feathered skirt — NEVER SkyGargantua!
   // In the planar reflection pass (uClipWater > 0.5), stay 100% opaque so zero sky leaks into reflections.
-  float edgeNoise = wFbm3(vec2(vArcAngle * 34.0 + uTime * 0.02, vFaceFrac * 18.0 - uTime * 0.05)) - 0.5;
-  float featherTop = clamp(cameraPosition.y * 0.42, 0.35, 1.85);
+  float edgeNoise = wFbm3(vec2(vWorldPos.x * 0.06 + uTime * 0.04, vWorldPos.z * 0.06 - uTime * 0.08)) - 0.5;
+  float featherTop = clamp(cameraPosition.y * 0.62, 0.55, 2.40);
   float edgeAlpha = uClipWater > 0.5
     ? 1.0
-    : smoothstep(0.05, featherTop, vWorldPos.y + edgeNoise * (featherTop * 0.38));
+    : smoothstep(0.05, featherTop, vWorldPos.y + edgeNoise * (featherTop * 0.45));
   float flankAlpha = 1.0 - smoothstep(0.86, 0.995, abs(vGrid.x));
   float finalAlpha = edgeAlpha * flankAlpha;
   if (finalAlpha < 0.008) discard;
@@ -226,48 +266,63 @@ void main() {
   T = normalize(cross(B, N));
 
   // Smooth apron-to-wall transition masks:
-  // apronMask = 1 near flat ocean toe (horizontal ocean ripples & grazing sky reflection),
-  // wallBlend = 1 on steep mid/upper face (churning pelagic wall & sweeping arched chutes)
-  float wallBlend = smoothstep(0.06, 0.34, vFaceFrac);
-  float apronMask = 1.0 - smoothstep(0.02, 0.36, vFaceFrac);
+  // apronMask = 1 near ocean toe (identical ShallowOcean trochoidal ripples & optics curving smoothly up!)
+  // wallBlend = 1 on steep mid/upper wall (colossal churning pelagic ocean wall)
+  float wallBlend = smoothstep(0.10, 0.46, vFaceFrac);
+  float apronMask = 1.0 - smoothstep(0.06, 0.48, vFaceFrac);
 
-  // --- HORIZONTAL OCEAN-SWELL RIPPLES ON THE CONCAVE APRON (seamless handoff from ShallowOcean!) ---
-  vec2 apronCoord = vec2(vWorldPos.x * 0.045, vWorldPos.z * 0.115 - uTime * (0.42 + uProgress * 0.55));
-  float apronSwell1 = wFbm3(apronCoord);
-  float apronSwell2 = wFbm3(apronCoord * vec2(2.3, 2.8) + vec2(uTime * 0.12, -uTime * 0.35));
-  float aU = (wFbm3(apronCoord + vec2(0.08, 0.0)) - apronSwell1) * 1.4
-           + (wFbm3(apronCoord * vec2(2.3, 2.8) + vec2(uTime * 0.12 + 0.08, -uTime * 0.35)) - apronSwell2) * 0.9;
-  float aV = (wFbm3(apronCoord + vec2(0.0, 0.08)) - apronSwell1) * 2.8
-           + (wFbm3(apronCoord * vec2(2.3, 2.8) + vec2(uTime * 0.12, -uTime * 0.35 + 0.08)) - apronSwell2) * 1.8;
+  // --- IDENTICAL SHALLOW-OCEAN TROCHOIDAL RIPPLES FLOWING CONTINUOUSLY UP THE CONCAVE APRON! ---
+  vec2 apronGrad = vec2(0.0);
+  float apronH = 0.0;
+  float apronVar = 0.0;
+  if (apronMask > 0.005) {
+    vec2 dPdx = clamp(dFdx(vWorldPos.xz), vec2(-18.0), vec2(18.0));
+    vec2 dPdy = clamp(dFdy(vWorldPos.xz), vec2(-18.0), vec2(18.0));
+    float drawDrift = uTime * (0.16 + uProgress * 0.60);
+    vec2 flow = vec2(uTime * 0.04, -drawDrift);
+    float gustRaw = (wGnoise(vWorldPos.xz * 0.055 + vec2(uTime * 0.03, -uTime * 0.06)) - 0.5) * 2.0;
+    float gustMod = clamp(0.86 + gustRaw * 0.26, 0.58, 1.28);
+    vec2 macroWarp = vec2(
+      (wGnoise(vWorldPos.xz * 0.22 + vec2(1.7, -uTime * 0.08)) - 0.5) * 2.0,
+      (wGnoise(vWorldPos.xz * 0.22 + vec2(-4.3, uTime * 0.07)) - 0.5) * 2.0
+    );
+    vec2 p = vWorldPos.xz + flow + macroWarp * 0.96;
+
+    // Exact same dominant wavelets as ShallowOcean.ts -> ripples literally continue uninterrupted up the wave!
+    addApronWaveOctave(p, normalize(vec2( 0.22,  0.975)),  1.02, 0.040, 1.38, 0.4, 0.20, dPdx, dPdy, gustMod, apronGrad, apronH, apronVar);
+    addApronWaveOctave(p, normalize(vec2(-0.42,  0.908)),  1.72, 0.035, 1.85, 2.1, 0.18, dPdx, dPdy, gustMod, apronGrad, apronH, apronVar);
+    addApronWaveOctave(p, normalize(vec2( 0.54,  0.842)),  2.78, 0.031, 2.40, 4.7, 0.15, dPdx, dPdy, gustMod, apronGrad, apronH, apronVar);
+    addApronWaveOctave(p, normalize(vec2(-0.24,  0.971)),  4.20, 0.026, 2.98, 1.3, 0.13, dPdx, dPdy, gustMod, apronGrad, apronH, apronVar);
+    addApronWaveOctave(p, normalize(vec2( 0.68,  0.733)),  6.25, 0.020, 3.65, 5.2, 0.10, dPdx, dPdy, gustMod, apronGrad, apronH, apronVar);
+    addApronWaveOctave(p, normalize(vec2(-0.62,  0.785)),  9.15, 0.0155, 4.38, 3.6, 0.08, dPdx, dPdy, gustMod, apronGrad, apronH, apronVar);
+    addApronWaveOctave(p, normalize(vec2( 0.34,  0.940)), 13.40, 0.0112, 5.18, 0.9, 0.05, dPdx, dPdy, gustMod, apronGrad, apronH, apronVar);
+
+    float gl = length(apronGrad);
+    if (gl > 0.88) apronGrad *= (0.88 / gl);
+  }
+  float subRough = clamp(sqrt(apronVar) * 0.36, 0.0, 0.32);
 
   // --- MULTI-SCALE CHURNING OCEAN WALL TEXTURE ---
-  // 1. Sweeping concave upward flow coordinates
   float archLean = pow(max(1e-5, vFaceFrac), 1.25) * 4.2 + sin(vArcAngle * 5.2 + 0.6) * 1.2;
   float flowU = vArcAngle * 40.0 - archLean;
   float flowV = vFaceFrac * 4.2 - uTime * (0.045 + uProgress * 0.090);
 
-  // Domain turbulence bends chutes organically into graceful sweeping water currents
   float warpA = wFbm3(vec2(flowU * 0.24, flowV * 0.45 + 1.3)) - 0.5;
   float warpB = wFbm3(vec2(vArcAngle * 42.0 + 3.7, vFaceFrac * 6.5 - uTime * 0.05)) - 0.5;
   vec2 warpedFlow = vec2(flowU + warpA * 2.2 + warpB * 0.62, flowV + warpA * 0.48 + warpB * 0.22);
 
-  // Scale A: Colossal billowing volumetric water hollows & ridges
   float macroFold = wFbm3(vec2(warpedFlow.x * 0.24, warpedFlow.y * 0.72));
 
-  // Scale B: Dense choppy secondary wave swells across the wall face (more horizontal aspect so ZERO vertical teeth!)
   vec2 chopCoord = vec2(vArcAngle * 74.0 + warpA * 4.6, vFaceFrac * 22.0 - uTime * (0.14 + uProgress * 0.20));
   float wallChop1 = wFbm4(chopCoord);
   float wallChop2 = wRidged3(chopCoord * vec2(1.55, 1.55) + vec2(warpB * 2.2, -uTime * 0.08));
 
-  // Scale C: Sweeping arched liquid chutes & delicate lacy foam veins (only on mid-upper wall, NEVER poking into ocean base!)
   float primaryChute = wRidged3(vec2(warpedFlow.x * 1.18, warpedFlow.y * 0.50));
   float fineVeins    = wRidged3(vec2(warpedFlow.x * 3.10 + warpB * 1.1, warpedFlow.y * 0.78 - uTime * 0.03));
 
-  // Scale D: Fine churning ocean micro-ripples & breaking froth grain
   float nearFade = 1.0 - smoothstep(650.0, 2600.0, dist);
   float microChop = wRidged3(vec2(vArcAngle * 195.0 + warpB * 4.2, vFaceFrac * 56.0 - uTime * 0.24));
 
-  // Rich multi-scale sculpted liquid normal perturbation (horizontal swells on apron -> churning liquid facets on steep wall)
   float eX = 0.048;
   float eY = 0.036;
   float mU = (wFbm3(vec2((warpedFlow.x + eX) * 0.24, warpedFlow.y * 0.72)) - macroFold) * 4.8;
@@ -278,8 +333,10 @@ void main() {
   float crV = (wRidged3(chopCoord * vec2(1.55, 1.55) + vec2(warpB * 2.2, -uTime * 0.08 + 0.05)) - wallChop2) * 2.8;
 
   float detailGain = mix(0.66, 1.02, nearFade);
-  float wallNT = (mU + (chU + crU) * detailGain) * 0.40 * wallBlend + aU * 0.14 * apronMask;
-  float wallNB = (mV + (chV + crV) * detailGain) * 0.34 * wallBlend + aV * 0.18 * apronMask;
+  // Apply ShallowOcean's exact gradient (-grad.x along T, -grad.y along B) on the concave apron,
+  // smoothly morphing into colossal wall normals as the slope steepens!
+  float wallNT = (mU + (chU + crU) * detailGain) * 0.40 * wallBlend - apronGrad.x * apronMask;
+  float wallNB = (mV + (chV + crV) * detailGain) * 0.34 * wallBlend + apronGrad.y * apronMask;
   N = normalize(N + T * wallNT + B * wallNB);
 
   // --- DEEP PELAGIC OCEANIC SEA-GREEN / DARK TEAL-SLATE PALETTE ---
@@ -288,51 +345,58 @@ void main() {
   vec3 midPelagic = vec3(0.022, 0.049, 0.056);
   vec3 upperTrans = vec3(0.054, 0.104, 0.108);
 
-  vec3 col = mix(abyssTeal, midPelagic, smoothstep(0.12, 0.58, vFaceFrac));
-  col = mix(col, upperTrans, smoothstep(0.46, 0.92, vFaceFrac) * (0.34 + 0.66 * macroFold));
-  col = mix(oceanBase, col, wallBlend);
+  vec3 wallBody = mix(abyssTeal, midPelagic, smoothstep(0.12, 0.58, vFaceFrac));
+  wallBody = mix(wallBody, upperTrans, smoothstep(0.46, 0.92, vFaceFrac) * (0.34 + 0.66 * macroFold));
 
-  // High-contrast churning liquid relief (gentle swell shading on apron, sculptural relief on wall)
-  float apronRelief = mix(0.82, 1.18, apronSwell1 * 0.6 + apronSwell2 * 0.4);
+  // Matching trough AO on apron (identical to ShallowOcean!) -> sculptural liquid relief on wall
+  float apronTroughAO = mix(0.56, 1.15, smoothstep(-0.075, 0.085, apronH));
   float wallRelief = mix(0.54, 1.44, macroFold * 0.34 + wallChop1 * 0.34 + wallChop2 * 0.20 + primaryChute * 0.12);
-  col *= mix(apronRelief, wallRelief, wallBlend);
+  vec3 col = mix(oceanBase * apronTroughAO, wallBody * wallRelief, wallBlend);
 
   // Dramatic overcast directional shading across sculpted turbulent water wall
-  vec3 Lsky = normalize(vec3(uGargantuaDir.x * 0.45, 0.72, 0.62));
-  float diff = clamp(dot(N, Lsky), 0.16, 1.0);
+  vec3 LskyWall = normalize(vec3(uGargantuaDir.x * 0.45, 0.72, 0.62));
+  float diff = clamp(dot(N, LskyWall), 0.16, 1.0);
   col *= mix(1.0, mix(0.54, 1.36, diff), wallBlend);
 
-  // Physical Fresnel reflection with REAL concave wave-wall occlusion:
-  // A flat/gently curving apron at the foot of a 400m wall reflects the DARK rising wave mass
-  // and muted zenith sky (NOT bright open horizon sky!), eliminating any artificial bright seam band!
+  // --- UNIFIED PHYSICAL FRESNEL REFLECTION (ZERO BRIGHT HORIZON LEAK AT WAVE BASE!) ---
   float NdotV = clamp(dot(N, V), 0.001, 0.9999);
   vec3 R = reflect(-V, N);
   if (R.y < 0.012) {
     R.y = abs(R.y) * 0.35 + 0.018;
     R = normalize(R);
   }
-  vec3 oceanSkyRefl = evalWaveSkyRefl(R, uHorizonColor, uGargantuaDir, uWaveShadow);
-  // Dark self-reflected wave trough color (what the concave apron actually sees in the mirror direction!)
-  vec3 waveSelfRefl = mix(vec3(0.014, 0.032, 0.040), vec3(0.028, 0.052, 0.060), smoothstep(0.05, 0.45, R.y));
-  // Occlude bright horizon reflection inside the concave trough directly underneath the towering wall
-  float wallOccl = (1.0 - smoothstep(0.22, 0.62, R.y)) * (0.84 + 0.14 * smoothstep(0.08, 0.75, uProgress));
-  vec3 occludedApronRefl = mix(oceanSkyRefl, waveSelfRefl, wallOccl);
-  float oceanFresnel = clamp(0.022 + 0.96 * pow(max(1e-5, 1.0 - NdotV), 4.2), 0.022, 0.84) * 0.68;
+  // Compute exact dark self-reflection of the looming wave wall (matching ShallowOcean's planarRefl of MegaWave!)
+  vec3 darkWallRefl = mix(vec3(0.015, 0.034, 0.042), vec3(0.030, 0.056, 0.064), smoothstep(0.05, 0.60, R.y));
+  // Subtle cool zenith overcast contribution only on steep upward-angled wavelets (NEVER bright horizon haze!)
+  vec3 zenithMuted = mix(vec3(0.055, 0.078, 0.098), vec3(0.035, 0.052, 0.068), uWaveShadow * 0.55);
+  vec3 apronRefl = mix(darkWallRefl, zenithMuted, smoothstep(0.32, 0.85, R.y) * 0.55);
+  // Identical wavelet-crest exposure modulation to ShallowOcean.ts!
+  apronRefl *= mix(0.68, 1.16, smoothstep(-0.08, 0.08, apronH));
+
+  float oceanFresnel = clamp(0.022 + 0.96 * pow(max(1e-5, 1.0 - NdotV), 4.4), 0.022, 0.94);
+  oceanFresnel *= mix(1.0, 0.88, subRough * 2.0);
 
   float wallFresnel = pow(max(1e-5, 1.0 - NdotV), 3.0) * (0.20 + 0.18 * vFaceFrac);
   vec3 wallSkyRefl = mix(vec3(0.14, 0.22, 0.26), uHorizonColor * 0.85, 0.34);
 
-  vec3 reflCol = mix(occludedApronRefl, wallSkyRefl, wallBlend);
+  vec3 reflCol = mix(apronRefl, wallSkyRefl, wallBlend);
   float reflAmt = mix(oceanFresnel, wallFresnel, wallBlend);
   col = mix(col, reflCol, reflAmt);
 
-  // Restrained Gargantua shimmer fading gracefully into the shadowed concave trough
+  // --- IDENTICAL GGX RIPPLE SPECULAR FLOWING FROM OCEAN RIGHT UP THE CONCAVE APRON! ---
+  float grazingDamp = smoothstep(0.004, 0.048, NdotV);
+  float rBroad = clamp(0.24 + subRough * 0.62, 0.18, 0.50);
+  float rMid   = clamp(0.078 + subRough * 0.38, 0.062, 0.28);
   vec3 Lcorridor = normalize(vec3(uGargantuaDir.x, max(uGargantuaDir.y * 0.92, 0.15), uGargantuaDir.z));
-  vec3 Hcorr = normalize(Lcorridor + V);
-  float NdotHcorr = max(1e-5, dot(N, Hcorr));
-  float troughSunVis = (1.0 - uWaveShadow * 0.85) * (1.0 - smoothstep(0.04, 0.22, vFaceFrac) * 0.75);
-  float apronSheen = (pow(NdotHcorr, 18.0) * 0.12 + pow(NdotHcorr, 64.0) * 0.16) * (0.55 + 0.45 * apronSwell2) * apronMask * troughSunVis;
-  col += vec3(1.00, 0.92, 0.78) * apronSheen * (0.30 + 0.70 * oceanFresnel);
+  // Matches ShallowOcean's sunVis right at distToWave = 0, then fades naturally as wall curves steep!
+  float apronSunVis = (1.0 - uWaveShadow * 0.65) * (1.0 - (0.55 + 0.42 * uWaveShadow)) * apronMask * mix(0.35, 1.0, grazingDamp);
+  float corrBroad = min(wGgxSpec(N, V, Lcorridor, rBroad), 3.4) * 0.155;
+  float corrMid   = min(wGgxSpec(N, V, Lcorridor, rMid), 11.0) * 0.125;
+  col += vec3(1.00, 0.91, 0.74) * (corrBroad + corrMid) * (0.28 + 0.72 * oceanFresnel) * apronSunVis;
+
+  vec3 LskyOcean = normalize(vec3(uGargantuaDir.x * 0.30, 0.44, uGargantuaDir.z * 0.72));
+  float skyGlint = min(wGgxSpec(N, V, LskyOcean, clamp(0.14 + subRough * 0.42, 0.12, 0.40)), 4.8) * 0.052;
+  col += vec3(0.84, 0.90, 0.94) * skyGlint * (0.30 + 0.70 * oceanFresnel) * (1.0 - uWaveShadow * 0.42) * 0.08 * grazingDamp * apronMask;
 
   // Wet crisp specular glints dancing across choppy wave-face ridges & breaking chutes
   vec3 Lspec = normalize(uGargantuaDir + vec3(0.0, 0.26, 0.74));
@@ -340,7 +404,7 @@ void main() {
   float NdotH = max(1e-5, dot(N, H));
   float specBroad = pow(NdotH, 24.0) * (0.07 + wallChop1 * 0.14);
   float specCrisp = pow(NdotH, 84.0) * (0.14 + wallChop2 * 0.36 + microChop * 0.24 * nearFade);
-  col += vec3(0.84, 0.91, 0.94) * (specBroad + specCrisp) * smoothstep(0.14, 0.95, vFaceFrac) * (1.0 - uWaveShadow * 0.40);
+  col += vec3(0.84, 0.91, 0.94) * (specBroad + specCrisp) * smoothstep(0.16, 0.95, vFaceFrac) * (1.0 - uWaveShadow * 0.40);
 
   // Translucent emerald-teal subsurface backlighting along thin upper crest + Gargantua azimuth boost
   vec3 viewHoriz = normalize(vec3(-V.x, 0.0, -V.z) + vec3(0.0, 0.0, 1e-5));
@@ -366,40 +430,32 @@ void main() {
   // Cascading spindrift whitewater tongues tearing down the upper-mid face
   float spindrift = pow(clamp(wallChop2 * fineVeins, 1e-5, 1.0), 2.8) * smoothstep(0.46, 0.95, vFaceFrac) * lacyBreakup * (0.15 + uProgress * 0.26);
 
-  // Subtle horizontal aerated drawdown streaks across the lower concave apron (zero vertical teeth!)
-  float apronFoamNoise = wFbm3(vec2(vWorldPos.x * 0.06, vWorldPos.z * 0.16 - uTime * 0.55));
-  float apronFoamBand = smoothstep(0.03, 0.14, vFaceFrac) * (1.0 - smoothstep(0.14, 0.30, vFaceFrac));
-  float apronFoam = apronFoamBand * smoothstep(0.54, 0.82, apronFoamNoise) * smoothstep(0.20, 0.80, uProgress) * 0.24;
-
-  float totalFoam = clamp(sweepVeins + crestFroth + spindrift + apronFoam, 0.0, 0.86);
+  float totalFoam = clamp(sweepVeins + crestFroth + spindrift, 0.0, 0.86);
   vec3 foamCol = mix(vec3(0.79, 0.84, 0.86), vec3(0.45, 0.53, 0.59), uWaveShadow * 0.45);
   foamCol += vec3(0.09, 0.075, 0.052) * gargAlign * crestBand * (1.0 - uWaveShadow * 0.55);
   col = mix(col, foamCol, totalFoam);
 
-  // --- EXACT ATMOSPHERIC PERSPECTIVE & SUBTLE SEA-SPRAY INTEGRATION (ZERO HARD HORIZON CUT!) ---
+  // --- EXACT ATMOSPHERIC PERSPECTIVE (ZERO ARTIFICIAL BASE FOG BAND!) ---
   vec3 fogCol = mix(uHorizonColor, uHorizonColor * vec3(0.68, 0.74, 0.81), uWaveShadow * 0.52);
   fogCol += vec3(0.10, 0.085, 0.062) * azimGlowFog * (1.0 - uWaveShadow * 0.55);
 
-  // 1. Very delicate, wispy, translucent sea-spray haze hovering above the concave trough (zero solid white bar!)
-  float sprayBillow = wFbm3(vec2(vArcAngle * 18.0 + uTime * 0.025, vFaceFrac * 8.0 - uTime * 0.04));
-  float sprayEnv = smoothstep(0.03, 0.14, vFaceFrac) * (1.0 - smoothstep(0.14, 0.34, vFaceFrac));
-  float baseSpray = sprayEnv * smoothstep(0.34, 0.84, sprayBillow) * mix(0.11, 0.07, smoothstep(0.25, 0.85, uProgress));
-  col = mix(col, fogCol * 0.92, baseSpray);
-
-  // 2. Soft backlit misty feathering along the breaking crest rim
+  // Soft backlit misty feathering along the breaking crest rim
   float crestMistRim = smoothstep(0.87 - (crestTurb - 0.5) * 0.08, 1.0, vFaceFrac);
   float crestSkyBlend = crestMistRim * mix(0.48, 0.14, smoothstep(0.15, 0.85, uProgress)) * (0.55 + 0.45 * crestTurb);
   vec3 crestRimMist = mix(fogCol * 1.02, fogCol + vec3(0.08, 0.075, 0.065), gargAlign);
   col = mix(col, crestRimMist, clamp(crestSkyBlend, 0.0, 0.60));
 
-  // 3. Distance-accurate aerial perspective:
-  //    - Concave ocean apron matches ShallowOcean's EXACT fog density (100% seamless RGB handoff!)
-  //    - Towering upper wall transitions smoothly over a wide gradient so no horizontal brightness step forms!
+  // Distance-accurate aerial perspective:
+  // Concave ocean apron matches ShallowOcean's EXACT fog density (100% seamless RGB handoff!)
+  // In the planar reflection pass (uClipWater > 0.5), skip double-fogging since ShallowOcean applies horizonFog!
   float oceanFogAmt = 1.0 - exp(-pow(max(1e-5, dist * uFogDensity), 1.38));
   float flankHaze = smoothstep(0.45, 1.08, abs(vArcAngle)) * 0.28 * (1.0 - smoothstep(0.15, 0.75, uProgress));
   float fogScale = mix(0.46, 0.24, smoothstep(0.40, 0.95, uProgress));
   float wallFogAmt = 1.0 - exp(-pow(max(1e-5, dist * uFogDensity * fogScale), 1.42));
-  float distFog = mix(oceanFogAmt, clamp(wallFogAmt * 0.82 + flankHaze, 0.0, 0.78), smoothstep(0.0, 0.48, vFaceFrac));
+  float distFog = mix(oceanFogAmt, clamp(wallFogAmt * 0.82 + flankHaze, 0.0, 0.78), smoothstep(0.04, 0.52, vFaceFrac));
+  if (uClipWater > 0.5) {
+    distFog *= 0.12;
+  }
   col = mix(col, fogCol, clamp(distFog, 0.0, 1.0));
 
   gl_FragColor = vec4(clamp(col, vec3(0.0), vec3(8.0)), finalAlpha);
@@ -444,7 +500,7 @@ void main() {
   float scale;
   if (isCrest > 0.5) {
     // Wind-blown spindrift mist plumes drifting softly off the monumental wave crest
-    float rCrest = arcRadius + 330.0 - uCurl * 72.0 + cycle * 110.0;
+    float rCrest = arcRadius + 355.0 - uCurl * 72.0 + cycle * 110.0;
     float peakBoost = smoothstep(0.96, 1.10, ridge);
     center = vec3(
       sin(theta) * rCrest,
@@ -454,15 +510,15 @@ void main() {
     scale = 110.0 + spread * 155.0 + cycle * 50.0;
     vAlpha = fadeLife * endTaper * (0.042 + peakBoost * 0.070 + uProgress * 0.058);
   } else {
-    // Ultra-delicate sparse sea-spray wisps drifting softly above the concave trough
+    // Distant-only delicate horizon wisps — completely faded out when wave is close so ZERO pale seam band forms!
     float rBase = arcRadius - 25.0 + spread * 75.0 - cycle * 20.0;
     center = vec3(
       sin(theta) * rBase,
-      6.0 + spread * (22.0 + uProgress * 24.0) + cycle * 10.0,
+      6.0 + spread * 22.0 + cycle * 10.0,
       zCenter - cos(theta) * rBase
     );
-    scale = 80.0 + spread * 110.0 + cycle * 26.0;
-    vAlpha = fadeLife * endTaper * (0.010 + uProgress * 0.018);
+    scale = 75.0 + spread * 100.0 + cycle * 24.0;
+    vAlpha = fadeLife * endTaper * 0.010 * (1.0 - smoothstep(0.15, 0.60, uProgress));
   }
 
   vec3 right = vec3(viewMatrix[0][0], viewMatrix[1][0], viewMatrix[2][0]);

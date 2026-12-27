@@ -456,8 +456,8 @@ void main() {
   skyFacetBlend *= (1.0 - waveReflDark * 0.75);
   vec3 reflCol = mix(planarRefl, skyRefl, skyFacetBlend);
 
-  // Softly darken water trough directly under the towering MegaWave's shadow/occlusion
-  float waveTroughShade = mix(1.0, 0.68, waveFootProx * smoothstep(0.05, 0.85, 1.0 - clamp(distToWaveRaw / 420.0, 0.0, 1.0)) * (0.45 + 0.55 * uWaveShadow));
+  // Keep wave-trough shading gentle so ShallowOcean's planarRefl matches MegaWave's base luminance cleanly!
+  float waveTroughShade = mix(1.0, 0.90, waveFootProx * (0.45 + 0.55 * uWaveShadow));
   reflCol *= waveTroughShade;
 
   // Wavelet-crest sky exposure vs dark shadowed troughs (high-contrast metallic-slate liquid texture!)
@@ -469,7 +469,8 @@ void main() {
   // --- ICONIC MILLER'S PLANET GARGANTUA SHIMMERING SILVER-GOLD GLITTER CORRIDOR ---
   // Multi-lobe GGX microfacet glitter: wide pale-champagne haze sheen + crisp horizontal wave dashes + razor-sharp foreground sparkles!
   // Smoothly eclipsed right inside the shadow trough directly beneath the looming MegaWave!
-  float sunVis = (1.0 - uWaveShadow * 0.65) * (1.0 - waveFootProx * (0.42 + 0.45 * uWaveShadow));
+  float grazingDamp = smoothstep(0.004, 0.048, NdotV);
+  float sunVis = (1.0 - uWaveShadow * 0.65) * (1.0 - waveFootProx * (0.55 + 0.42 * uWaveShadow));
   float rBroad = clamp(0.24 + subRough * 0.62, 0.18, 0.50);
   float rMid   = clamp(0.078 + subRough * 0.38, 0.062, 0.28);
   float rSharp = clamp(0.022 + subRough * 0.20, 0.018, 0.14);
@@ -483,13 +484,14 @@ void main() {
   // Warm pale champagne-gold glitter column -> bright sparkling pearlescent micro-crest glints!
   vec3 glintChampagne = vec3(1.00, 0.91, 0.74);
   vec3 glintSparkle   = vec3(1.00, 0.97, 0.90);
-  col += (glintChampagne * (specBroad + specMid * 0.80) + glintSparkle * (specMid * 0.20 + specMicro)) * (0.28 + 0.72 * fresnel) * sunVis;
+  col += (glintChampagne * (specBroad + specMid * 0.80) + glintSparkle * (specMid * 0.20 + specMicro)) * (0.28 + 0.72 * fresnel) * sunVis * mix(0.35, 1.0, grazingDamp);
 
-  // Broad overcast sky sheen across ALL wave fronts (gives crisp edge-to-edge silver-grey ripple highlights!)
+  // Broad overcast sky sheen across ALL wave fronts (occluded smoothly by looming MegaWave wall & damped at grazing horizon!)
   vec3 Lsky = normalize(vec3(uGargantuaDir.x * 0.30, 0.44, uGargantuaDir.z * 0.72));
   float skyGlint = min(ggxSpec(N, V, Lsky, clamp(0.14 + subRough * 0.42, 0.12, 0.40)), 4.8) * 0.052;
   float skyMicro = min(ggxSpec(Nmicro, V, Lsky, clamp(0.036 + subRough * 0.22, 0.032, 0.20)), 18.0) * 0.032 * (1.0 - smoothstep(14.0, 130.0, dist));
-  col += vec3(0.84, 0.90, 0.94) * (skyGlint + skyMicro) * (0.30 + 0.70 * fresnel) * (1.0 - uWaveShadow * 0.42);
+  float skyOccl = (1.0 - waveFootProx * 0.92) * grazingDamp;
+  col += vec3(0.84, 0.90, 0.94) * (skyGlint + skyMicro) * (0.30 + 0.70 * fresnel) * (1.0 - uWaveShadow * 0.42) * skyOccl;
 
   // --- AUTOMATIC PHYSICAL CONTACT MENISCUS FOAM & DELICATE CELLULAR WAKE TRAILS ---
   float fNoise1 = gnoise(vWorldPos.xz * 2.6 + vec2(uTime * 0.12, -uTime * 0.22)) * 0.5 + 0.5;
@@ -522,12 +524,12 @@ void main() {
     foamMask = max(foamMask, smoothstep(0.68, 0.90, st) * uDrawDown * 0.30 * (1.0 - smoothstep(14.0, 240.0, dist)));
   }
 
-  // Subtle organic tidal-suction froth wisps synced to planetary wave arc (broken & localized so ZERO horizon bar!)
-  float distToWave = distToWaveRaw + gnoise(vWorldPos.xz * 0.015) * 48.0;
-  float toeNoise = gnoise(vec2(vWorldPos.x * 0.055, distToWave * 0.045 - uTime * 0.60)) * 0.5 + 0.5;
-  float toeBreakup = gnoise(vWorldPos.xz * 0.024 + vec2(3.1, -uTime * 0.15)) * 0.5 + 0.5;
-  float toeDistFade = 1.0 - smoothstep(140.0, 480.0, dist);
-  float toeFoam = smoothstep(0.0, 44.0, distToWave) * exp(-distToWave * 0.010) * smoothstep(0.50, 0.88, toeNoise * 0.65 + toeBreakup * 0.35) * 0.22 * toeDistFade;
+  // Keep tidal-suction foam extremely sparse & broken near the foot so ZERO horizontal white band forms!
+  float distToWave = distToWaveRaw + gnoise(vWorldPos.xz * 0.025) * 48.0;
+  float toeNoise = gnoise(vec2(vWorldPos.x * 0.075, distToWave * 0.065 - uTime * 0.60)) * 0.5 + 0.5;
+  float toeBreakup = gnoise(vWorldPos.xz * 0.032 + vec2(3.1, -uTime * 0.15)) * 0.5 + 0.5;
+  float toeDistFade = 1.0 - smoothstep(90.0, 260.0, dist);
+  float toeFoam = smoothstep(0.0, 40.0, distToWave) * exp(-distToWave * 0.012) * smoothstep(0.62, 0.92, toeNoise * 0.65 + toeBreakup * 0.35) * 0.14 * toeDistFade;
   foamMask = max(foamMask, toeFoam);
 
   // Rolling 3D Precursor Surge Bore — dark turbulent wave face + lacy breaking whitewater ridge
@@ -566,13 +568,17 @@ void main() {
     col = mix(col, vec3(0.86, 0.92, 0.96), ring * (0.45 + 0.55 * fNoise1));
   }
 
-  // EXACT unified horizon fog matching SkyGargantua & MegaWave identically, with subtle warm atmospheric scatter along Gargantua azimuth
+  // EXACT unified horizon fog matching SkyGargantua & MegaWave identically, with subtle warm atmospheric scatter along Gargantua azimuth.
+  // CRITICAL: For ocean pixels tucked BEHIND the MegaWave leading arc (arcDist > waveR, seen through the wave's feathered skirt),
+  // clamp fog distance to the wave toe so distant 3km horizon fog NEVER bleeds through as a bright 2px seam line!
   vec3 viewHoriz = normalize(vec3(-V.x, 0.0, -V.z) + vec3(0.0, 0.0, 1e-5));
   vec3 gargHoriz = normalize(vec3(uGargantuaDir.x, 0.0, uGargantuaDir.z));
   float azimGlow = pow(clamp(dot(viewHoriz, gargHoriz), 1e-5, 1.0), 4.0) * (1.0 - uWaveShadow * 0.55);
   vec3 horizonFog = mix(uHorizonColor, uHorizonColor * vec3(0.68, 0.74, 0.81), uWaveShadow * 0.52);
   horizonFog += vec3(0.10, 0.085, 0.062) * azimGlow;
-  float fogAmt = 1.0 - exp(-pow(max(1e-5, dist * uFogDensity), 1.38));
+  float behindWave = max(0.0, arcDist - waveR);
+  float fogDist = max(0.0, dist - behindWave);
+  float fogAmt = 1.0 - exp(-pow(max(1e-5, fogDist * uFogDensity), 1.38));
   col = mix(col, horizonFog, clamp(fogAmt, 0.0, 1.0));
 
   gl_FragColor = vec4(clamp(col, vec3(0.0), vec3(10.0)), 1.0);
