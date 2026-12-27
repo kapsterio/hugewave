@@ -297,8 +297,13 @@ void main() {
   vec3 n = vec3(0.0, 1.0, 0.0);
   if (waveS > 0.0) {
     vec3 pX = evalUnifiedPos(aGrid + vec2(0.0018, 0.0)).xyz;
-    vec3 pY = evalUnifiedPos(aGrid + vec2(0.0, 0.0015)).xyz;
-    vec3 rawCross = cross(pX - pos, pY - pos);
+    vec3 dY;
+    if (waveS > ${(WAVE_CREST_S - 0.012).toFixed(3)} && waveS <= ${WAVE_CREST_S.toFixed(2)}) {
+      dY = pos - evalUnifiedPos(aGrid - vec2(0.0, 0.0015)).xyz;
+    } else {
+      dY = evalUnifiedPos(aGrid + vec2(0.0, 0.0015)).xyz - pos;
+    }
+    vec3 rawCross = cross(pX - pos, dY);
     n = length(rawCross) > 1e-5 ? normalize(rawCross) : vec3(0.0, 0.8, 0.6);
     float fEst = clamp(waveS / ${WAVE_CREST_S.toFixed(2)}, 0.0, 1.0);
     vec3 expectDir = normalize(mix(vec3(0.0, 1.0, 0.0), vec3(0.0, 0.0, 1.0), smoothstep(0.02, 0.35, fEst)));
@@ -552,8 +557,8 @@ vec3 evalOvercastSkyRefl(vec3 R, vec3 horizonCol, vec3 gargDir, float waveShadow
 void main() {
   // Pass A (planar reflection): discard flat ocean so it reflects ONLY the mega-wave wall without self-feedback
   if (uClipWater > 0.5 && vWaveS < 0.004) discard;
-  // Main pass: hide the back-slope flap behind the crest peak so no vertical ribbon peeks above the crest
-  if (uClipWater < 0.5 && vWaveS > ${(WAVE_CREST_S + 0.002).toFixed(3)}) discard;
+  // Never draw the hidden back-slope flap behind the crest peak in any pass (prevents bright white "ice wall" ribbon)
+  if (vWaveS > ${(WAVE_CREST_S - 0.002).toFixed(3)}) discard;
 
   vec3 toCam = cameraPosition - vWorldPos;
   float dist = length(toCam);
