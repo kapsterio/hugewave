@@ -341,11 +341,20 @@ void main() {
   float wallNB = (mV + (chV + crV) * detailGain) * 0.34 * wallBlend + apronGrad.y * apronMask;
   N = normalize(N + T * wallNT + B * wallNB);
 
-  // --- DEEP PELAGIC OCEANIC SEA-GREEN / DARK TEAL-SLATE PALETTE ---
+  // --- DYNAMIC PELAGIC WAVE WALL PALETTE (approaching sunlit teal -> backlit emerald-jade -> looming abyssal shadow) ---
+  // Note: oceanBase (vFaceFrac < 0.12) stays 100% identical to ShallowOcean.ts so the waterline seam is invisible!
+  float gargVis = clamp(1.0 - uEclipse, 0.0, 1.0);
+  float wallEclipseState = clamp(uEclipse * 0.65 + uWaveShadow * 0.35, 0.0, 1.0);
+  float curlDeep = smoothstep(0.32, 1.0, uCurl);
+
   vec3 oceanBase  = mix(vec3(0.011, 0.022, 0.032), vec3(0.006, 0.013, 0.019), uWaveShadow * 0.60);
-  vec3 abyssTeal  = vec3(0.008, 0.023, 0.030);
-  vec3 midPelagic = vec3(0.022, 0.049, 0.056);
-  vec3 upperTrans = vec3(0.054, 0.104, 0.108);
+  vec3 abyssTeal  = mix(vec3(0.012, 0.030, 0.038), vec3(0.005, 0.014, 0.022), wallEclipseState);
+  vec3 midPelagic = mix(vec3(0.030, 0.062, 0.070), vec3(0.011, 0.028, 0.038), wallEclipseState);
+  vec3 upperSunlit  = vec3(0.070, 0.120, 0.122);
+  vec3 upperBacklit = vec3(0.048, 0.132, 0.124);
+  vec3 upperLooming = vec3(0.028, 0.064, 0.076);
+  vec3 upperTrans = mix(upperSunlit, upperLooming, wallEclipseState);
+  upperTrans = mix(upperTrans, upperBacklit, uEclipseRim * 0.72);
 
   vec3 wallBody = mix(abyssTeal, midPelagic, smoothstep(0.12, 0.58, vFaceFrac));
   wallBody = mix(wallBody, upperTrans, smoothstep(0.46, 0.92, vFaceFrac) * (0.34 + 0.66 * macroFold));
@@ -355,10 +364,24 @@ void main() {
   float wallRelief = mix(0.54, 1.44, macroFold * 0.34 + wallChop1 * 0.34 + wallChop2 * 0.20 + primaryChute * 0.12);
   vec3 col = mix(oceanBase * apronTroughAO, wallBody * wallRelief, wallBlend);
 
-  // Dramatic overcast directional shading across sculpted turbulent water wall
+  // Dynamic directional lighting & curling-overhang self-shadowing across the steep wave wall
   vec3 LskyWall = normalize(vec3(uGargantuaDir.x * 0.45, 0.72, 0.62));
-  float diff = clamp(dot(N, LskyWall), 0.16, 1.0);
-  col *= mix(1.0, mix(0.54, 1.36, diff), wallBlend);
+  float diff = clamp(dot(N, LskyWall), 0.14, 1.0);
+  float litContrast = mix(mix(0.62, 1.45, diff), mix(0.38, 1.12, diff), wallEclipseState);
+  // Concave hollow under the forward-curling lip plunges into deeper self-shadow as the wave towers overhead & eclipses Gargantua
+  float hollowBand = smoothstep(0.18, 0.46, vFaceFrac) * (1.0 - smoothstep(0.74, 0.95, vFaceFrac));
+  float overhangShadow = 1.0 - hollowBand * (uEclipse * 0.40 + curlDeep * 0.24);
+  col *= mix(1.0, litContrast * overhangShadow, wallBlend);
+
+  // Subtle warm top-grazing Gargantua scatter on the distant/unoccluded front face — vanishes cleanly on eclipse!
+  vec3 viewHoriz = normalize(vec3(-V.x, 0.0, -V.z) + vec3(0.0, 0.0, 1e-5));
+  vec3 gargHoriz = normalize(vec3(uGargantuaDir.x, 0.0, uGargantuaDir.z));
+  float gargAlign = pow(clamp(dot(viewHoriz, gargHoriz), 1e-5, 1.0), 2.5);
+  float gargCoronaAlign = pow(clamp(dot(viewHoriz, gargHoriz), 1e-5, 1.0), 16.0);
+  float azimGlowFog = pow(clamp(dot(viewHoriz, gargHoriz), 1e-5, 1.0), 4.0);
+
+  float frontWarmMask = smoothstep(0.34, 0.90, vFaceFrac) * diff * gargVis;
+  col += vec3(0.042, 0.036, 0.025) * frontWarmMask * (0.45 + 0.55 * gargAlign) * wallBlend;
 
   // --- UNIFIED PHYSICAL FRESNEL REFLECTION (ZERO BRIGHT HORIZON LEAK AT WAVE BASE!) ---
   float NdotV = clamp(dot(N, V), 0.001, 0.9999);
@@ -378,8 +401,12 @@ void main() {
   float oceanFresnel = clamp(0.022 + 0.96 * pow(max(1e-5, 1.0 - NdotV), 4.4), 0.022, 0.94);
   oceanFresnel *= mix(1.0, 0.88, subRough * 2.0);
 
-  float wallFresnel = pow(max(1e-5, 1.0 - NdotV), 3.0) * (0.20 + 0.18 * vFaceFrac);
-  vec3 wallSkyRefl = mix(vec3(0.14, 0.22, 0.26), uHorizonColor * 0.85, 0.34);
+  float wallFresnel = pow(max(1e-5, 1.0 - NdotV), 3.0) * (0.18 + 0.20 * vFaceFrac);
+  vec3 wallReflClear   = mix(vec3(0.16, 0.24, 0.28), uHorizonColor * 0.92, 0.38);
+  vec3 wallReflEclipse = mix(vec3(0.065, 0.120, 0.155), uHorizonColor * 0.54, 0.26);
+  vec3 wallSkyRefl = mix(wallReflClear, wallReflEclipse, wallEclipseState);
+  // Keep very top rolling lip catching cool zenith overcast sheen even during total eclipse
+  wallSkyRefl = mix(wallSkyRefl, vec3(0.16, 0.23, 0.27), smoothstep(0.76, 0.98, vFaceFrac) * 0.35);
 
   vec3 reflCol = mix(apronRefl, wallSkyRefl, wallBlend);
   float reflAmt = mix(oceanFresnel, wallFresnel, wallBlend);
@@ -391,7 +418,6 @@ void main() {
   float rMid   = clamp(0.078 + subRough * 0.38, 0.062, 0.28);
   vec3 Lcorridor = normalize(vec3(uGargantuaDir.x, max(uGargantuaDir.y * 0.92, 0.15), uGargantuaDir.z));
   // Matches ShallowOcean's sunVis right at distToWave = 0, then fades naturally as wall curves steep!
-  float gargVis = clamp(1.0 - uEclipse, 0.0, 1.0);
   float apronSunVis = (1.0 - uWaveShadow * 0.65) * (1.0 - (0.55 + 0.42 * uWaveShadow)) * apronMask * mix(0.35, 1.0, grazingDamp) * gargVis;
   float corrBroad = min(wGgxSpec(N, V, Lcorridor, rBroad), 3.4) * 0.155;
   float corrMid   = min(wGgxSpec(N, V, Lcorridor, rMid), 11.0) * 0.125;
@@ -407,22 +433,20 @@ void main() {
   float NdotH = max(1e-5, dot(N, H));
   float specBroad = pow(NdotH, 24.0) * (0.07 + wallChop1 * 0.14);
   float specCrisp = pow(NdotH, 84.0) * (0.14 + wallChop2 * 0.36 + microChop * 0.24 * nearFade);
-  col += vec3(0.84, 0.91, 0.94) * (specBroad + specCrisp) * smoothstep(0.16, 0.95, vFaceFrac) * (1.0 - uWaveShadow * 0.40) * mix(0.22, 1.0, gargVis);
+  vec3 wallSpecCol = mix(vec3(0.68, 0.80, 0.88), vec3(0.92, 0.93, 0.90), gargVis);
+  col += wallSpecCol * (specBroad + specCrisp) * smoothstep(0.16, 0.95, vFaceFrac) * (1.0 - uWaveShadow * 0.40) * mix(0.16, 1.0, gargVis);
 
-  // Translucent emerald-teal subsurface backlighting along thin upper crest + Gargantua azimuth boost
-  vec3 viewHoriz = normalize(vec3(-V.x, 0.0, -V.z) + vec3(0.0, 0.0, 1e-5));
-  vec3 gargHoriz = normalize(vec3(uGargantuaDir.x, 0.0, uGargantuaDir.z));
-  float gargAlign = pow(clamp(dot(viewHoriz, gargHoriz), 1e-5, 1.0), 2.5);
-  float gargCoronaAlign = pow(clamp(dot(viewHoriz, gargHoriz), 1e-5, 1.0), 16.0);
-  float azimGlowFog = pow(clamp(dot(viewHoriz, gargHoriz), 1e-5, 1.0), 4.0);
+  // Translucent emerald-jade subsurface backlighting through the thin upper crest:
+  // Peaks vividly when Gargantua passes behind the upper wall (uEclipseRim), then narrows to the thin tip once deeply eclipsed!
+  float sssLowEdge = mix(0.54, 0.72, uEclipse * (1.0 - uEclipseRim * 0.65));
+  float sssBand = smoothstep(sssLowEdge, 0.94, vFaceFrac) * (1.0 - smoothstep(0.94, 1.0, vFaceFrac));
+  vec3 sssCol = mix(vec3(0.032, 0.135, 0.138), vec3(0.095, 0.215, 0.185), gargAlign);
+  float sssStrength = (0.52 + uProgress * 0.42) * mix(0.45, 1.0, gargVis) + uEclipseRim * (0.95 + 0.85 * gargAlign);
+  col += sssCol * sssBand * (0.35 + wallChop1 * 0.35 + primaryChute * 0.30) * sssStrength;
 
-  float sssBand = smoothstep(0.54, 0.94, vFaceFrac) * (1.0 - smoothstep(0.93, 1.0, vFaceFrac));
-  vec3 sssCol = mix(vec3(0.036, 0.128, 0.132), vec3(0.078, 0.162, 0.155), gargAlign);
-  col += sssCol * sssBand * (0.35 + wallChop1 * 0.35 + primaryChute * 0.30) * (0.68 + uProgress * 0.55 + uEclipseRim * 0.85);
-
-  // Subtle backlit silver-champagne eclipse rim along the breaking lip right where Gargantua is grazed/occluded
+  // Dramatic backlit silver-champagne eclipse corona rim along the breaking lip right where Gargantua is grazed
   float eclipseRimBand = smoothstep(0.84, 0.985, vFaceFrac) * (1.0 - smoothstep(0.985, 1.0, vFaceFrac));
-  col += vec3(0.98, 0.87, 0.68) * eclipseRimBand * gargCoronaAlign * uEclipseRim * 0.72;
+  col += vec3(1.00, 0.89, 0.68) * eclipseRimBand * (0.28 * gargAlign + 0.92 * gargCoronaAlign) * uEclipseRim * 0.95;
 
   // --- ORGANIC BROKEN CURVED FOAM VEINS & RAGGED BREAKING CREST FROTH ---
   float lacyBreakup = smoothstep(0.36, 0.86, wallChop1 * 0.44 + wallChop2 * 0.32 + microChop * 0.30);
@@ -439,8 +463,10 @@ void main() {
   float spindrift = pow(clamp(wallChop2 * fineVeins, 1e-5, 1.0), 2.8) * smoothstep(0.46, 0.95, vFaceFrac) * lacyBreakup * (0.15 + uProgress * 0.26);
 
   float totalFoam = clamp(sweepVeins + crestFroth + spindrift, 0.0, 0.86);
-  vec3 foamCol = mix(vec3(0.79, 0.84, 0.86), vec3(0.45, 0.53, 0.59), uWaveShadow * 0.45);
-  foamCol += vec3(0.14, 0.115, 0.080) * gargAlign * crestBand * (1.0 - uWaveShadow * 0.55) * (gargVis + uEclipseRim * 0.65);
+  // Mid-wall foam darkens into shadowed slate once eclipsed/curling, while the top breaking lip catches zenith & eclipse rim light
+  float foamEclipseShade = wallEclipseState * mix(0.68, 0.34, crestBand);
+  vec3 foamCol = mix(vec3(0.82, 0.86, 0.88), vec3(0.34, 0.43, 0.52), foamEclipseShade);
+  foamCol += vec3(0.16, 0.13, 0.085) * gargAlign * crestBand * (gargVis * 0.65 + uEclipseRim * 1.15);
   col = mix(col, foamCol, totalFoam);
 
   // --- EXACT ATMOSPHERIC PERSPECTIVE (IDENTICAL TO ShallowOcean.ts -> SEAMLESS WATERLINE!) ---
@@ -450,7 +476,7 @@ void main() {
   // Soft backlit misty feathering along the breaking crest rim
   float crestMistRim = smoothstep(0.87 - (crestTurb - 0.5) * 0.08, 1.0, vFaceFrac);
   float crestSkyBlend = crestMistRim * mix(0.48, 0.14, smoothstep(0.15, 0.85, uProgress)) * (0.55 + 0.45 * crestTurb);
-  vec3 crestRimMist = mix(fogCol * 1.02, fogCol + vec3(0.08, 0.075, 0.065), gargAlign);
+  vec3 crestRimMist = mix(fogCol * 1.02, fogCol + vec3(0.14, 0.12, 0.09) * (gargVis * 0.55 + uEclipseRim * 1.10), gargAlign);
   col = mix(col, crestRimMist, clamp(crestSkyBlend, 0.0, 0.60));
 
   // Distance-accurate aerial perspective:
@@ -483,6 +509,7 @@ varying vec2 vUv;
 varying float vAlpha;
 varying float vIsCrest;
 varying float vSeed;
+varying float vArcAngle;
 
 ${RIDGE_MOD_GLSL}
 
@@ -497,6 +524,7 @@ void main() {
   vSeed = phase;
 
   float theta = arcNorm * 0.96;
+  vArcAngle = theta;
   float arcRadius = max(2800.0, abs(uWaveZ) + 2800.0);
   float zCenter = uWaveZ + arcRadius;
   float cycle = fract(phase + uTime * (isCrest > 0.5 ? 0.045 : 0.065));
@@ -540,11 +568,15 @@ void main() {
 const MIST_FRAG = /* glsl */ `
 precision highp float;
 uniform vec3 uHorizonColor;
+uniform vec3 uGargantuaDir;
 uniform float uWaveShadow;
+uniform float uEclipse;
+uniform float uEclipseRim;
 varying vec2 vUv;
 varying float vAlpha;
 varying float vIsCrest;
 varying float vSeed;
+varying float vArcAngle;
 
 ${GLSL_NOISE}
 
@@ -556,10 +588,17 @@ void main() {
   float cloud = wFbm3(vUv * vec2(3.6, 2.8) + vec2(vSeed * 7.3, vSeed * 4.1));
   float alpha = radial * smoothstep(0.26, 0.82, cloud) * vAlpha;
 
-  // Harmonized pale luminous mist matching sky/horizon fog identically (NEVER dark grey smudge puffs!)
-  vec3 baseMist = mix(uHorizonColor * 0.94, uHorizonColor * vec3(0.66, 0.72, 0.79), uWaveShadow * 0.50);
-  vec3 crestMist = mix(uHorizonColor * 1.05, uHorizonColor * vec3(0.76, 0.82, 0.86), uWaveShadow * 0.45);
+  float gargTheta = atan(uGargantuaDir.x, -uGargantuaDir.z);
+  float gargDelta = (vArcAngle - gargTheta) / 0.28;
+  float gargMatch = exp(-(gargDelta * gargDelta));
+  float mistShade = clamp(uWaveShadow * 0.62 + uEclipse * 0.38, 0.0, 1.0);
+
+  // Harmonized luminous spindrift mist that catches golden backlit corona during partial eclipse
+  // and cools into brooding storm mist once Gargantua is buried behind the wave wall
+  vec3 baseMist = mix(uHorizonColor * 0.94, uHorizonColor * vec3(0.60, 0.68, 0.77), mistShade * 0.55);
+  vec3 crestMist = mix(uHorizonColor * 1.05, uHorizonColor * vec3(0.66, 0.74, 0.82), mistShade * 0.50);
   vec3 col = mix(baseMist, crestMist, vIsCrest * 0.65 + smoothstep(0.20, 0.85, vUv.y) * 0.35);
+  col += vec3(0.28, 0.22, 0.14) * gargMatch * vIsCrest * uEclipseRim;
   gl_FragColor = vec4(col, alpha);
 }
 `;
