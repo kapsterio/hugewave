@@ -144,11 +144,20 @@ vec3 evalWave(vec2 g) {
   float f = clamp(s / 0.90, 0.0, 1.0);
   float backT = clamp((s - 0.90) / 0.10, 0.0, 1.0);
 
+  // Exact shallow-water swell height mirror of ShallowOcean.ts so f=0 welds seamlessly with zero vertical step!
+  float wpZ0 = uWaveZ;
+  float sp1 = dot(vec2(x, wpZ0), vec2(0.11, 0.994)) * 0.65 - uTime * 1.25;
+  float sp2 = dot(vec2(x, wpZ0), vec2(-0.29, 0.957)) * 1.15 - uTime * 1.65;
+  float sp3 = dot(vec2(x, wpZ0), vec2(0.38, 0.925)) * 1.85 - uTime * 2.15;
+  float oceanSwellY = (exp(sin(sp1) - 1.0) - 0.52) * 0.011
+                    + (exp(sin(sp2) - 1.0) - 0.52) * 0.007
+                    + (exp(sin(sp3) - 1.0) - 0.52) * 0.004;
+
   // True concave hydrodynamic tidal profile: starts tangent (0° slope!) flush with ocean at f=0,
   // sweeping smoothly upward through an ultra-gradual concave ski-ramp into the towering wall and rolling crest!
   float sinF = max(1e-5, sin(f * 1.5707963));
   float riseCurve = pow(sinF, 2.55);
-  float y = 0.04 + peakH * riseCurve;
+  float y = oceanSwellY * (1.0 - smoothstep(0.0, 0.12, f)) + peakH * riseCurve;
   // In planar reflection pass, extend the leading toe well below y=0 (scaled with distance!)
   // so ShallowOcean's vertical reflection blur (blurY) NEVER samples bright SkyGargantua underneath the wave base!
   if (uClipWater > 0.5) {
@@ -258,8 +267,8 @@ void addApronWaveOctave(
 ) {
   float fpX = abs(dot(dPdx, dir));
   float fpY = abs(dot(dPdy, dir));
-  float dirFootprint = max(fpX, fpY * 0.72);
-  float nyq = exp(-pow(max(1e-5, dirFootprint * freq * 0.21), 1.55));
+  float dirFootprint = max(fpX, fpY * 0.85);
+  float nyq = exp(-pow(max(1e-5, dirFootprint * freq * 0.38), 1.65));
   float effSlope = freq * amp * gustMod;
   filteredVar += (1.0 - nyq) * effSlope * effSlope;
   if (nyq < 0.015) return;
@@ -297,14 +306,9 @@ vec3 evalWaveSkyRefl(vec3 R, vec3 horizonCol, vec3 gargDir, float waveShadow, fl
 }
 
 void main() {
-  // Smooth organic feathered leading edge STRICTLY below eye height (y < camera.y),
-  // so ONLY ShallowOcean is ever behind the feathered skirt — NEVER SkyGargantua!
-  // In the planar reflection pass (uClipWater > 0.5), stay 100% opaque so zero sky leaks into reflections.
-  float edgeNoise = wFbm3(vec2(vWorldPos.x * 0.06 + uTime * 0.04, vWorldPos.z * 0.06 - uTime * 0.08)) - 0.5;
-  float featherTop = clamp(cameraPosition.y * 0.62, 0.55, 2.40);
-  float edgeAlpha = uClipWater > 0.5
-    ? 1.0
-    : smoothstep(0.05, featherTop, vWorldPos.y + edgeNoise * (featherTop * 0.45));
+  // Option 4 true geometric weld: leading toe is 100% opaque and vertex-locked to ShallowOcean at z = uWaveZ,
+  // eliminating the noisy translucent alpha ribbon completely (far flanks still dissolve via farFade/endEdgeFade).
+  float edgeAlpha = 1.0;
   vec3 N = normalize(vNormal);
   vec3 toCam = cameraPosition - vWorldPos;
   float dist = length(toCam);
@@ -323,11 +327,12 @@ void main() {
   vec3 B = length(rawB) > 1e-4 ? normalize(rawB) : vec3(0.0, 1.0, 0.0);
   T = normalize(cross(B, N));
 
-  // Smooth apron-to-wall transition masks:
-  // apronMask = 1 near ocean toe (identical ShallowOcean trochoidal ripples & optics curving smoothly up!)
-  // wallBlend = 1 on steep mid/upper wall (colossal churning pelagic ocean wall)
-  float wallBlend = smoothstep(0.10, 0.46, vFaceFrac);
-  float apronMask = 1.0 - smoothstep(0.06, 0.48, vFaceFrac);
+  // Smooth apron-to-wall transition masks driven by BOTH face fraction and geometric slope (N.y):
+  // Once the wave tilts upward off the flat ocean plane, xz-mapped shallow wavelets compress vertically
+  // and cause bright horizontal Fresnel flecks — so fade them out smoothly with slope!
+  float slopeFlat = smoothstep(0.68, 0.97, N.y);
+  float wallBlend = smoothstep(0.04, 0.32, vFaceFrac);
+  float apronMask = (1.0 - smoothstep(0.03, 0.22, vFaceFrac)) * slopeFlat;
 
   // --- IDENTICAL SHALLOW-OCEAN TROCHOIDAL RIPPLES & BREAKUP FLOWING CONTINUOUSLY UP THE CONCAVE APRON! ---
   vec2 apronGrad = vec2(0.0);
@@ -335,8 +340,9 @@ void main() {
   float apronH = 0.0;
   float apronVar = 0.0;
   if (apronMask > 0.005) {
-    vec2 dPdx = clamp(dFdx(vWorldPos.xz), vec2(-18.0), vec2(18.0));
-    vec2 dPdy = clamp(dFdy(vWorldPos.xz), vec2(-18.0), vec2(18.0));
+    // Include vertical dY change so Nyquist anti-aliasing does NOT underestimate footprint on the rising wall!
+    vec2 dPdx = clamp(vec2(dFdx(vWorldPos.x), max(abs(dFdx(vWorldPos.z)), abs(dFdx(vWorldPos.y)) * 0.85)), vec2(-18.0), vec2(18.0));
+    vec2 dPdy = clamp(vec2(dFdy(vWorldPos.x), max(abs(dFdy(vWorldPos.z)), abs(dFdy(vWorldPos.y)) * 0.85)), vec2(-18.0), vec2(18.0));
     float drawDrift = uTime * (0.16 + uProgress * 0.60);
     vec2 flow = vec2(uTime * 0.04, -drawDrift);
     float gustRaw = (wGnoise(vWorldPos.xz * 0.055 + vec2(uTime * 0.03, -uTime * 0.06)) - 0.5) * 2.0;
@@ -377,16 +383,22 @@ void main() {
       vec2 s2 = vec2(3.1, 6.2);
       vec3 n2 = wGnoiseGrad(vWorldPos.xz * s2 + vec2(-uTime * 0.52, -uTime * 1.45));
       vec2 g2 = n2.yz * s2 * (0.046 * gustMod * nyqCap2);
-      apronGrad += g2 * 0.82;
-      apronMicroGrad += g2 * 1.35;
+      float microFade = 1.0 - smoothstep(0.03, 0.14, vFaceFrac);
+      apronGrad += g2 * 0.82 * microFade;
+      apronMicroGrad += g2 * 1.15 * microFade;
       apronH += n2.x * 0.015 * nyqCap2;
     }
     apronVar += (1.0 - nyqCap2) * 0.040;
 
     float gl = length(apronGrad);
     if (gl > 0.92) apronGrad *= (0.92 / gl);
+    // Distance & slope anti-aliasing fade prevents distant horizontal wavelet stippling
+    float distAntialias = 1.0 - smoothstep(90.0, 420.0, dist);
+    apronGrad *= distAntialias * apronMask;
+    apronMicroGrad *= distAntialias * apronMask;
+    apronH *= distAntialias * apronMask;
   }
-  float subRough = clamp(sqrt(apronVar) * 0.36, 0.0, 0.32);
+  float subRough = clamp(sqrt(apronVar) * 0.42, 0.0, 0.38);
 
   // --- MULTI-SCALE CHURNING OCEAN WALL TEXTURE ---
   float archLean = pow(max(1e-5, vFaceFrac), 1.25) * 4.2 + sin(vArcAngle * 5.2 + 0.6) * 1.2;
@@ -479,17 +491,21 @@ void main() {
   vec3 skyReflApron = evalWaveSkyRefl(R, uHorizonColor, uGargantuaDir, uWaveShadow, uEclipse);
   vec3 apronRefl = skyReflApron;
   if (uClipWater < 0.5 && uHasReflTex > 0.5 && apronMask > 0.005) {
+    // Use ONLY the smooth apron wavelet normal (NEVER noisy wallChop N!) to avoid salt-and-pepper UV jitter!
     vec2 baseReflUv = vReflProj.xy / max(vReflProj.w, 0.0001);
     float distChop = mix(1.0, 0.90, smoothstep(25.0, 260.0, dist));
-    vec2 reflOffset = vec2(N.x * 0.042, N.z * 0.115) * distChop;
+    float reflApronW = 1.0 - smoothstep(0.02, 0.20, vFaceFrac);
+    vec2 smoothNxz = clamp(-apronGrad * 0.55, vec2(-0.28), vec2(0.28));
+    vec2 reflOffset = vec2(smoothNxz.x * 0.042, smoothNxz.y * 0.115) * distChop * reflApronW;
     vec2 reflCenter = clamp(baseReflUv + reflOffset, 0.003, 0.997);
-    float blurY = (0.004 + subRough * 0.032 + smoothstep(28.0, 220.0, dist) * 0.016);
+    float blurY = (0.006 + subRough * 0.040 + smoothstep(28.0, 220.0, dist) * 0.020);
     vec3 rC = texture2D(uReflectionTex, reflCenter).rgb;
     vec3 rU = texture2D(uReflectionTex, clamp(reflCenter + vec2(0.0, blurY), 0.003, 0.997)).rgb;
     vec3 rD = texture2D(uReflectionTex, clamp(reflCenter - vec2(0.0, blurY), 0.003, 0.997)).rgb;
     vec3 planarRefl = rC * 0.44 + (rU + rD) * 0.28;
 
-    // Exact same foot blend weights as ShallowOcean.ts at distToWave = 0 (waveFootProx = 1.0)
+    // Exact same foot blend weights as ShallowOcean.ts at distToWave = 0 (waveFootProx = 1.0),
+    // smoothly handing off to skyReflApron as the wall curves upward out of the y=0 plane.
     float planarLum = dot(planarRefl, vec3(0.2126, 0.7152, 0.0722));
     float skyLum = dot(skyReflApron, vec3(0.2126, 0.7152, 0.0722));
     vec3 gDirN = normalize(uGargantuaDir);
@@ -497,15 +513,16 @@ void main() {
     float waveReflDark = smoothstep(skyLum * 0.85, skyLum * 0.35, planarLum) * (1.0 - inBhVoidCone * 0.65);
     float skyFacetBlend = clamp(0.38 + smoothstep(0.06, 0.36, R.y) * 0.28 + smoothstep(42.0, 220.0, dist) * 0.24 + inBhVoidCone * 0.42, 0.0, 0.84);
     skyFacetBlend *= 0.06 * (1.0 - waveReflDark * 0.75);
-    apronRefl = mix(planarRefl, skyReflApron, skyFacetBlend);
-    apronRefl *= mix(1.0, 0.90, 0.45 + 0.55 * uWaveShadow);
+    vec3 toeRefl = mix(planarRefl, skyReflApron, skyFacetBlend);
+    apronRefl = mix(skyReflApron, toeRefl, reflApronW);
+    apronRefl *= mix(1.0, 0.90, (0.45 + 0.55 * uWaveShadow) * reflApronW);
   } else {
     vec3 darkWallRefl = mix(vec3(0.015, 0.034, 0.042), vec3(0.030, 0.056, 0.064), smoothstep(0.05, 0.60, R.y));
     vec3 zenithMuted = mix(vec3(0.055, 0.078, 0.098), vec3(0.035, 0.052, 0.068), uWaveShadow * 0.55);
     apronRefl = mix(darkWallRefl, zenithMuted, smoothstep(0.32, 0.85, R.y) * 0.55);
   }
-  // Identical wavelet-crest exposure modulation to ShallowOcean.ts!
-  apronRefl *= mix(0.68, 1.16, smoothstep(-0.08, 0.08, apronH));
+  // Identical wavelet-crest exposure modulation right at the toe, smoothly neutralized as wall climbs!
+  apronRefl *= mix(1.0, mix(0.68, 1.16, smoothstep(-0.08, 0.08, apronH)), apronMask);
 
   float oceanFresnel = clamp(0.022 + 0.96 * pow(max(1e-5, 1.0 - NdotV), 4.4), 0.022, 0.975);
   oceanFresnel *= mix(1.0, 0.88, subRough * 2.0);
@@ -527,20 +544,21 @@ void main() {
   float eclipseClear = pow(gargVis, 1.35);
   float rBroad = clamp(0.24 + subRough * 0.62, 0.18, 0.50);
   float rMid   = clamp(0.078 + subRough * 0.38, 0.062, 0.28);
-  float rSharp = clamp(0.022 + subRough * 0.20, 0.018, 0.14);
+  float toeSparkleFade = 1.0 - smoothstep(0.02, 0.12, vFaceFrac);
+  float rSharp = clamp(0.075 + subRough * 0.45, 0.068, 0.28);
   vec3 Lcorridor = normalize(vec3(uGargantuaDir.x, max(uGargantuaDir.y * 0.92, 0.15), uGargantuaDir.z));
   // Matches ShallowOcean's sunVis right at distToWave = 0, then fades naturally as wall curves steep!
   float apronSunVis = (1.0 - uWaveShadow * 0.65) * (1.0 - (0.55 + 0.42 * uWaveShadow)) * apronMask * mix(0.35, 1.0, grazingDamp) * eclipseClear;
   float corrBroad = min(wGgxSpec(N, V, Lcorridor, rBroad), 3.4) * 0.155;
-  float corrMid   = min(wGgxSpec(N, V, Lcorridor, rMid), 11.0) * 0.125;
-  float corrMicro = min(wGgxSpec(Nmicro, V, Lcorridor, rSharp), 32.0) * 0.105 * (1.0 - smoothstep(22.0, 210.0, dist));
+  float corrMid   = min(wGgxSpec(N, V, Lcorridor, rMid), 6.0) * 0.115;
+  float corrMicro = min(wGgxSpec(Nmicro, V, Lcorridor, rSharp), 10.0) * 0.060 * (1.0 - smoothstep(22.0, 210.0, dist)) * toeSparkleFade;
   vec3 glintChampagne = vec3(1.00, 0.91, 0.74);
   vec3 glintSparkle   = vec3(1.00, 0.97, 0.90);
   col += (glintChampagne * (corrBroad + corrMid * 0.80) + glintSparkle * (corrMid * 0.20 + corrMicro)) * (0.28 + 0.72 * oceanFresnel) * apronSunVis;
 
   vec3 LskyOcean = normalize(vec3(uGargantuaDir.x * 0.30, 0.44, uGargantuaDir.z * 0.72));
-  float skyGlint = min(wGgxSpec(N, V, LskyOcean, clamp(0.14 + subRough * 0.42, 0.12, 0.40)), 4.8) * 0.052;
-  float skyMicro = min(wGgxSpec(Nmicro, V, LskyOcean, clamp(0.036 + subRough * 0.22, 0.032, 0.20)), 18.0) * 0.032 * (1.0 - smoothstep(14.0, 130.0, dist));
+  float skyGlint = min(wGgxSpec(N, V, LskyOcean, clamp(0.16 + subRough * 0.44, 0.14, 0.42)), 4.2) * 0.050;
+  float skyMicro = min(wGgxSpec(Nmicro, V, LskyOcean, clamp(0.085 + subRough * 0.35, 0.075, 0.28)), 8.0) * 0.024 * (1.0 - smoothstep(14.0, 130.0, dist)) * toeSparkleFade;
   col += vec3(0.84, 0.90, 0.94) * (skyGlint + skyMicro) * (0.30 + 0.70 * oceanFresnel) * (1.0 - uWaveShadow * 0.42) * 0.08 * grazingDamp * apronMask * eclipseClear;
 
   // Wet crisp specular glints dancing across choppy wave-face ridges & breaking chutes (fades when eclipsed)
@@ -548,9 +566,9 @@ void main() {
   vec3 H = normalize(Lspec + V);
   float NdotH = max(1e-5, dot(N, H));
   float specBroad = pow(NdotH, 24.0) * (0.07 + wallChop1 * 0.14);
-  float specCrisp = pow(NdotH, 84.0) * (0.14 + wallChop2 * 0.36 + microChop * 0.24 * nearFade);
+  float specCrisp = pow(NdotH, 64.0) * (0.12 + wallChop2 * 0.28 + microChop * 0.14 * nearFade * smoothstep(0.24, 0.56, vFaceFrac));
   vec3 wallSpecCol = mix(vec3(0.68, 0.80, 0.88), vec3(0.92, 0.93, 0.90), gargVis);
-  col += wallSpecCol * (specBroad + specCrisp) * smoothstep(0.16, 0.95, vFaceFrac) * (1.0 - uWaveShadow * 0.40) * mix(0.16, 1.0, gargVis);
+  col += wallSpecCol * (specBroad + specCrisp) * smoothstep(0.18, 0.95, vFaceFrac) * (1.0 - uWaveShadow * 0.40) * mix(0.16, 1.0, gargVis);
 
   // Translucent emerald-jade subsurface backlighting through the thin upper crest:
   // Peaks vividly when Gargantua passes behind the upper wall (uEclipseRim), then narrows to the thin tip once deeply eclipsed!

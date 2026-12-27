@@ -61,7 +61,8 @@ void main() {
     surgeBore = uSurgeStrength * 0.92 * exp(-pow(surgeDz / width, 2.0)) * chop;
   }
 
-  float h = s1 + s2 + s3 + drawdownDip + simH + surgeBore;
+  float behindToe = smoothstep(0.0, 0.35, uWaveZ - wp.z);
+  float h = s1 + s2 + s3 + drawdownDip + simH + surgeBore - behindToe * 0.025;
   wp.y += h;
 
   vWorldPos = wp.xyz;
@@ -360,6 +361,10 @@ vec3 evalOvercastSkyRefl(vec3 R, vec3 horizonCol, vec3 gargDir, float waveShadow
 }
 
 void main() {
+  // Option 4 true geometric weld: discard flat ocean strictly behind MegaWave's welded toe
+  // (keeping a 0.35m tucked skirt so grazing angles never expose a 1-pixel crack).
+  if (vWorldPos.z < uWaveZ - 0.35) discard;
+
   vec3 toCam = cameraPosition - vWorldPos;
   float dist = length(toCam);
   vec3 V = toCam / max(dist, 0.001);
