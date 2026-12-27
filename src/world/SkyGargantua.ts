@@ -5,8 +5,8 @@ import { RGBELoader } from 'three/examples/jsm/loaders/RGBELoader.js';
 export const SKY_HORIZON_COLOR = new THREE.Color('#a4b2bc');
 export const SKY_ZENITH_COLOR = new THREE.Color('#2c3a46');
 export const SHARED_FOG_DENSITY = 0.00044;
-/** Iconic Miller's Planet elevation (~17°) framed clearly right of title typography. */
-export const GARGANTUA_DIR = new THREE.Vector3(0.11, 0.225, -0.968).normalize();
+/** Iconic Miller's Planet elevation (~18.4°) high in the upper-right sky, well above the horizon & wave. */
+export const GARGANTUA_DIR = new THREE.Vector3(0.165, 0.315, -0.935).normalize();
 
 const SKY_VERTEX_SHADER = /* glsl */ `
 varying vec3 vWorldDir;
@@ -56,6 +56,46 @@ float fbm(vec2 p) {
   return v;
 }
 
+float evalDiskProfile(float rHit, float phiHit, float time) {
+  float rIn = 1.78;
+  float rOut = 10.2;
+
+  // Smooth inner ramp & graceful outer wisp taper
+  float innerFade = smoothstep(rIn, rIn + 0.32, rHit);
+  float outerT = smoothstep(rOut, rOut - 2.8, rHit);
+  float outerFade = exp(-max(0.0, rHit - 2.3) * 0.31) * outerT;
+
+  // Gentle Keplerian differential rotation so plasma filaments slowly drift in real time
+  float phi = phiHit - time * (0.22 / pow(rHit, 0.75));
+
+  // Anti-aliased concentric luminous filaments (authentic Interstellar Gargantua bands)
+  float swirl1 = sin(phi * 2.0 + rHit * 1.15);
+  float swirl2 = sin(phi * 3.0 - rHit * 1.85);
+  float swirl3 = sin(phi * 1.0 + rHit * 2.60);
+  float rings = clamp(
+    0.58
+    + 0.22 * sin(rHit * 8.2 + 0.42 * swirl1)
+    + 0.14 * sin(rHit * 15.8 + 0.32 * swirl2)
+    + 0.07 * sin(rHit * 24.5 + 0.25 * swirl3),
+    0.24,
+    1.15
+  );
+
+  // Distinct luminous bands: bright inner ring + mid halo + wide wispy outer arcs
+  float dIn = (rHit - 2.15) / 0.62;
+  float dMid = (rHit - 3.65) / 1.15;
+  float dOut = (rHit - 6.1) / 2.0;
+  float innerBand = exp(-dIn * dIn) * 1.12;
+  float midBand = exp(-dMid * dMid) * 0.70;
+  float outerWisp = exp(-dOut * dOut) * 0.38 * (0.62 + 0.38 * sin(rHit * 11.5 + 0.5 * swirl1));
+
+  // Subtle symmetric-leaning relativistic Doppler beaming (left side gently brighter)
+  float doppler = 0.95 + 0.09 * (-cos(phiHit));
+
+  float val = innerFade * (outerFade * rings * 1.10 + (innerBand + midBand) * rings + outerWisp) * doppler;
+  return clamp(val, 0.0, 2.8);
+}
+
 void main() {
   vec3 dir = normalize(vWorldDir);
   float elev = clamp(dir.y, 0.0, 1.0);
@@ -84,13 +124,13 @@ void main() {
     cloudDensity = smoothstep(0.28, 0.82, deck * 0.72 + wisps * 0.34);
   }
 
-  // Natural storm-deck parting around Gargantua so clouds frame it instead of smearing flat over the black hole!
+  // Natural storm-deck parting around Gargantua so overcast mist frames it cleanly
   vec3 gFwd = normalize(uGargantuaDir);
   float gAng = acos(clamp(dot(dir, gFwd), -1.0, 1.0));
-  float cloudClearMask = smoothstep(0.10, 0.38, gAng);
+  float cloudClearMask = smoothstep(0.045, 0.20, gAng);
   cloudDensity *= mix(0.18, 1.0, cloudClearMask);
 
-  // Layer the brooding storm cloudscape FIRST (BEHIND Gargantua's foreground atmospheric veil!)
+  // Layer the brooding storm cloudscape FIRST (behind Gargantua's atmospheric veil)
   if (dir.y > 0.005) {
     float horizonBlend = smoothstep(0.025, 0.24, dir.y);
     vec3 bellyDark = mix(vec3(0.19, 0.25, 0.31), vec3(0.10, 0.15, 0.20), uWaveShadow * 0.68);
@@ -99,58 +139,113 @@ void main() {
     col = mix(col, cloudCol, cloudDensity * 0.72 * horizonBlend);
   }
 
-  // Iconic Relativistic Kerr Black Hole — Gargantua (clear, awe-inspiring, NOT a grey soap bubble!)
-  vec3 gRight = normalize(cross(vec3(0.0, 1.0, 0.0), gFwd));
-  vec3 gUp = normalize(cross(gFwd, gRight));
+  // Relativistic Schwarzschild Geodesic Black Hole — Gargantua (Interstellar Miller's Planet look)
+  // True screen-right & screen-up basis so tilt tilts cleanly lower-left -> upper-right (/)
+  vec3 gRight = normalize(cross(gFwd, vec3(0.0, 1.0, 0.0)));
+  vec3 gUp = normalize(cross(gRight, gFwd));
 
   float gz = dot(dir, gFwd);
-  if (gz > 0.20) {
-    float tx = dot(dir, gRight);
-    float ty = dot(dir, gUp);
-    float tilt = -0.17;
+  if (gz > 0.30) {
+    float invGz = 1.0 / max(gz, 0.35);
+    float tx = dot(dir, gRight) * invGz;
+    float ty = dot(dir, gUp) * invGz;
+
+    // Tilt ~15.5 deg counter-clockwise (lower-left to upper-right)
+    float tilt = 0.27;
     float ct = cos(tilt), st = sin(tilt);
-    vec2 p = vec2(tx * ct - ty * st, tx * st + ty * ct) / max(gz, 0.35);
+    vec2 p = vec2(tx * ct + ty * st, -tx * st + ty * ct);
 
-    float r = length(p);
-    float Rs = 0.074; // Grand awe-inspiring Interstellar scale framed inside sky break!
-
-    // Tighter warm-ivory atmospheric glow so event horizon void stays ominously pitch-black!
-    float halo = exp(-r * 3.4) * 0.26;
-    col += vec3(1.0, 0.88, 0.68) * halo * (1.0 - uWaveShadow * 0.48);
-
-    // Doppler beaming: blinding warm-ivory left approaching side -> amber-gold right receding side
-    float doppler = mix(0.55, 1.68, 1.0 - smoothstep(-0.24, 0.24, p.x));
-    float ang = atan(p.y, p.x);
-
-    // Gravitationally lensed upper & lower warped accretion arches
-    float archR = (r - Rs * 1.15) / (0.020 + 0.010 * smoothstep(-0.1, 0.1, p.y));
-    float archBand = exp(-archR * archR);
-    float archFibers = 0.48 + 0.52 * fbm(vec2(ang * 6.0 + uTime * 0.03, r * 44.0));
-    float upperMask = smoothstep(-0.012, 0.035, p.y);
-    float lowerMask = (1.0 - smoothstep(-0.035, 0.012, p.y)) * 0.78;
-    float archGlow = archBand * (upperMask + lowerMask) * archFibers * doppler;
-
-    // Horizontal relativistic multi-filament accretion disk crossing IN FRONT of event horizon
-    float diskThick = 0.0068 + 0.016 * smoothstep(Rs * 0.42, Rs * 2.5, abs(p.x));
-    float diskBand = exp(-pow(p.y / diskThick, 2.0));
-    float diskRadial = smoothstep(Rs * 0.35, Rs * 0.94, abs(p.x)) * exp(-max(0.0, abs(p.x) - Rs * 1.02) * 4.4);
-    float diskBands = 0.38 + 0.62 * fbm(vec2(p.x * 26.0 - uTime * 0.18, p.y * 120.0));
-    float diskGlow = diskBand * diskRadial * diskBands * doppler * 2.1;
-
-    // Razor-crisp Einstein photon ring
-    float photonRing = exp(-pow((r - Rs * 1.012) / 0.0028, 2.0)) * 1.35 * doppler;
-
+    float rScr = length(p);
     float atmosFade = smoothstep(0.03, 0.16, dir.y) * (1.0 - uWaveShadow * 0.38);
-    float bhShadow = smoothstep(Rs * 0.95, Rs * 1.025, r);
 
-    // True deep pitch-black event horizon void (NO washed-out grey inside!)
-    vec3 voidCore = mix(col, vec3(0.002, 0.004, 0.007), 0.985 * atmosFade);
-    col = mix(voidCore, col, bhShadow);
+    // Soft wide warm-champagne atmospheric scattering glow scaled proportionally to Gargantua
+    float mistBreak = exp(-rScr * 6.0) * 0.11;
+    float halo = exp(-rScr * 14.5) * 0.30 + exp(-rScr * 6.0) * 0.10;
+    col += (vec3(1.0, 0.99, 0.96) * mistBreak + vec3(1.0, 0.89, 0.74) * halo) * atmosFade;
 
-    vec3 warmGold = vec3(1.0, 0.74, 0.42);
-    vec3 ivoryHot = vec3(1.0, 0.98, 0.92);
-    vec3 diskCol = mix(warmGold, ivoryHot, clamp(diskGlow * 0.55, 0.0, 1.0));
-    col += diskCol * (archGlow * 0.85 + diskGlow * 1.25 + photonRing * 0.78) * atmosFade;
+    // Tight elliptical bounding box so 98%+ of skybox pixels skip geodesic integration
+    if (abs(p.x) < 0.16 && abs(p.y) < 0.10) {
+      // Geodesic camera setup: ~4.6 deg above equatorial plane; scale = 4.55 for distant celestial scale
+      float scale = 4.55;
+      vec2 s = p * scale;
+      float D = 22.0;
+      float inc = 0.0803; // ~4.6 degrees
+      vec3 camPos = vec3(0.0, D * sin(inc), D * cos(inc));
+      vec3 cFwd = normalize(-camPos);
+      vec3 cRight = vec3(1.0, 0.0, 0.0);
+      vec3 cUp = cross(cRight, cFwd);
+
+      vec3 pos = camPos;
+      vec3 vel = normalize(cFwd + s.x * cRight + s.y * cUp);
+
+      // Conserved specific angular momentum squared h^2 = |p x v|^2
+      vec3 hVec = cross(pos, vel);
+      float h2 = dot(hVec, hVec);
+
+      float rs = 1.0;
+      float diskAccum = 0.0;
+      float diskWarm = 0.0;
+      float minR = 100.0;
+      bool hitHorizon = false;
+
+      for (int i = 0; i < 52; i++) {
+        float r2 = dot(pos, pos);
+        float r = sqrt(r2);
+        minR = min(minR, r);
+
+        if (r < rs * 1.04) {
+          hitHorizon = true;
+          break;
+        }
+        if (r > 26.0 && dot(pos, vel) > 0.0) {
+          break;
+        }
+
+        // Adaptive step size: fine near photon sphere, fast far away
+        float dt = clamp(r * 0.115, 0.075, 1.35);
+        // Exact Schwarzschild null geodesic acceleration: a = -1.5 * rs * h^2 * pos / r^5
+        vec3 acc = (-1.5 * rs * h2 / (r2 * r2 * r + 1e-6)) * pos;
+
+        vec3 prevPos = pos;
+        vel = normalize(vel + acc * dt);
+        pos += vel * dt;
+
+        // Equatorial accretion disk plane crossing (y = 0)
+        if (prevPos.y * pos.y <= 0.0 && abs(pos.y - prevPos.y) > 1e-6) {
+          float t = -prevPos.y / (pos.y - prevPos.y);
+          vec3 hitP = prevPos + t * (pos - prevPos);
+          float rHit = length(hitP.xz);
+          if (rHit >= 1.78 && rHit <= 10.2) {
+            float phiHit = atan(hitP.z, hitP.x);
+            float val = evalDiskProfile(rHit, phiHit, uTime);
+            float atten = exp(-diskAccum * 0.48);
+            diskAccum += val * atten;
+            float warmth = clamp((rHit - 1.78) / 4.2, 0.0, 1.0);
+            diskWarm = max(diskWarm, warmth);
+          }
+        }
+      }
+
+      // Silky anti-aliased event horizon shadow veiled by Miller's Planet overcast atmosphere
+      // (blended slate-grey aerial perspective rather than harsh pasted-on #000000)
+      float shadowMask = hitHorizon ? 1.0 : smoothstep(1.535, 1.47, minR);
+      vec3 veilCol = col * vec3(0.38, 0.39, 0.41);
+      col = mix(col, veilCol, shadowMask * atmosFade);
+
+      // Razor-crisp Einstein photon ring hugging the shadow rim
+      float dPh = (minR - 1.545) / 0.052;
+      float photonRing = exp(-dPh * dPh) * (1.0 - shadowMask * 0.82) * 1.15;
+
+      // Pale champagne-gold outer filaments -> luminous cream-ivory core
+      vec3 champagneOuter = vec3(0.98, 0.77, 0.54);
+      vec3 champagneMid = vec3(1.00, 0.88, 0.72);
+      vec3 ivoryCore = vec3(1.00, 0.97, 0.91);
+
+      vec3 diskCol = mix(champagneMid, champagneOuter, clamp(diskWarm, 0.0, 1.0));
+      diskCol = mix(diskCol, ivoryCore, clamp((diskAccum - 0.55) * 0.80, 0.0, 1.0));
+
+      col += (diskCol * clamp(diskAccum, 0.0, 2.6) * 0.90 + ivoryCore * photonRing * 0.68) * atmosFade;
+    }
   }
 
   // Horizon haze lock matching ocean/wave fog color identically
