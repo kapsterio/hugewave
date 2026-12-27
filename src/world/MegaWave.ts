@@ -194,9 +194,6 @@ vec3 evalWave(vec2 g) {
     float reflSkirt = max(28.0, abs(uWaveZ) * 0.075);
     y -= (1.0 - smoothstep(0.0, 0.08, f)) * reflSkirt;
   }
-  // Steep continuous tuck downward behind crest lip so the back face never peeks above the curling crest!
-  y -= pow(max(1e-5, backT), 1.05) * (peakH * 0.62 + 120.0);
-
   // Broad sweeping concave apron extending cleanly from uWaveZ back into the curling wall
   float baseSweep = f * 290.0 + pow(max(1e-5, f), 1.55) * 65.0;
   float curlT = max(0.0, (f - 0.44) / 0.56);
@@ -222,6 +219,12 @@ vec3 evalWave(vec2 g) {
   float vsNow  = sin(theta * 10.0 + f * 5.2 - uTime * 0.52) * 16.0 + cos(theta * 23.0 - f * 7.8 + uTime * 0.84) * 8.5;
   float verticalSurge = (vsBase * uIrregularity + (vsNow - vsBase) * uDeformAmount) * faceEnv;
   y += verticalSurge;
+
+  // Continuous back-slope tuck that closes EXACTLY to sea level (y = 0.0) at backT = 1.0 for every wave height
+  if (backT > 0.0) {
+    float backClose = pow(max(1e-5, backT), 1.05);
+    y = mix(y, 0.0, backClose);
+  }
 
   float z = uWaveZ - rOffset;
 
