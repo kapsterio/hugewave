@@ -7,6 +7,9 @@ import { WaterSimulation } from './WaterSimulation';
 const WATER_VERT = /* glsl */ `
 precision highp float;
 
+#include <common>
+#include <shadowmap_pars_vertex>
+
 uniform float uTime;
 uniform float uDrawDown;
 uniform float uWaveZ;
@@ -72,6 +75,10 @@ void main() {
   // so reflections NEVER detach, shift, or clip through objects at the waterline!
   vReflProj = uReflMatrix * vec4(wp.x, 0.0, wp.z, 1.0);
 
+  vec4 worldPosition = wp;
+  vec3 transformedNormal = normalize(normalMatrix * vec3(0.0, 1.0, 0.0));
+  #include <shadowmap_vertex>
+
   gl_Position = vClipPos;
 }
 `;
@@ -79,10 +86,17 @@ void main() {
 const WATER_FRAG = /* glsl */ `
 precision highp float;
 
+#include <common>
+#include <packing>
+#include <lights_pars_begin>
+#include <shadowmap_pars_fragment>
+#include <shadowmask_pars_fragment>
+
 uniform float uTime;
 uniform float uDrawDown;
 uniform float uWaveZ;
 uniform float uWaveShadow;
+uniform float uEclipse;
 uniform float uFogDensity;
 uniform float uCameraNear;
 uniform float uCameraFar;
@@ -327,7 +341,7 @@ WaveSample evalMillerOcean(vec2 xz, vec2 simUv, float dist, vec2 dPdx, vec2 dPdy
 }
 
 // Analytic overcast Miller's Planet sky reflection matching SkyGargantua atmosphere
-vec3 evalOvercastSkyRefl(vec3 R, vec3 horizonCol, vec3 gargDir, float waveShadow) {
+vec3 evalOvercastSkyRefl(vec3 R, vec3 horizonCol, vec3 gargDir, float waveShadow, float eclipse) {
   float elev = clamp(R.y, 0.0, 1.0);
   vec3 zenithCol = vec3(0.055, 0.078, 0.098);
   vec3 horizLin = mix(horizonCol, horizonCol * vec3(0.68, 0.74, 0.81), waveShadow * 0.52);
@@ -335,7 +349,7 @@ vec3 evalOvercastSkyRefl(vec3 R, vec3 horizonCol, vec3 gargDir, float waveShadow
   // Luminous pale misty overcast sky near horizon -> cool slate overhead
   vec3 sky = mix(horizLin * 0.98, zenithCol, pow(max(1e-5, elev), 0.48));
 
-  // Broad warm-champagne atmospheric scattering glow around Gargantua's sky break (fills the glitter corridor!)
+  // Broad warm-champagne atmospheric scattering glow around Gargantua's sky break (completely blocked during eclipse!)
   vec3 gDir = normalize(gargDir);
   float cosG = clamp(dot(R, gDir), 1e-5, 1.0);
   // Azimuthal horizon glow spread so the reflected sheen stretches gracefully across the water
@@ -343,7 +357,8 @@ vec3 evalOvercastSkyRefl(vec3 R, vec3 horizonCol, vec3 gargDir, float waveShadow
   vec3 gHoriz = normalize(vec3(gDir.x, 0.0, gDir.z));
   float cosAz = clamp(dot(rHoriz, gHoriz), 1e-5, 1.0);
   float wideGlow = pow(cosG, 4.5) * 0.52 + pow(cosG, 18.0) * 0.62 + pow(cosAz, 10.0) * exp(-abs(R.y - 0.14) * 4.5) * 0.42;
-  sky += vec3(1.00, 0.94, 0.82) * wideGlow * (1.0 - waveShadow * 0.56) * smoothstep(-0.04, 0.12, R.y);
+  float gargVisible = clamp(1.0 - eclipse, 0.0, 1.0);
+  sky += vec3(1.00, 0.94, 0.82) * wideGlow * (1.0 - waveShadow * 0.56) * gargVisible * smoothstep(-0.04, 0.12, R.y);
   return sky;
 }
 
@@ -430,7 +445,7 @@ void main() {
     R.y = abs(R.y) * 0.35 + 0.018;
     R = normalize(R);
   }
-  vec3 skyRefl = evalOvercastSkyRefl(R, uHorizonColor, uGargantuaDir, uWaveShadow);
+  vec3 skyRefl = evalOvercastSkyRefl(R, uHorizonColor, uGargantuaDir, uWaveShadow, uEclipse);
 
   // Distance to curved planetary MegaWave arc (used to preserve real dark wave reflections & trough occlusion!)
   float waveR = max(2800.0, abs(uWaveZ) + 2800.0);
@@ -446,7 +461,8 @@ void main() {
   float planarLum = dot(planarRefl, vec3(0.2126, 0.7152, 0.0722));
   float skyLum = dot(skyRefl, vec3(0.2126, 0.7152, 0.0722));
   vec3 gDirN = normalize(uGargantuaDir);
-  float inBhVoidCone = pow(clamp(dot(R, gDirN), 1e-5, 1.0), 18.0);
+  float gargVis = clamp(1.0 - uEclipse, 0.0, 1.0);
+  float inBhVoidCone = pow(clamp(dot(R, gDirN), 1e-5, 1.0), 18.0) * gargVis;
   float darkObjectMask = (1.0 - smoothstep(6.0, 68.0, dist)) * smoothstep(skyLum * 0.78, skyLum * 0.16, planarLum) * (1.0 - inBhVoidCone * 0.85);
   // Detect when the reflected ray actually hits the dark looming MegaWave wall rather than bright sky
   float waveReflDark = smoothstep(skyLum * 0.85, skyLum * 0.35, planarLum) * waveFootProx * (1.0 - inBhVoidCone * 0.65);
@@ -463,14 +479,21 @@ void main() {
   // Wavelet-crest sky exposure vs dark shadowed troughs (high-contrast metallic-slate liquid texture!)
   reflCol *= mix(0.68, 1.16, smoothstep(-0.08, 0.08, ws.height));
 
+  // Real-time directional shadow cast by Gargantua across the shallow ocean & seabed.
+  // When the mega-wave eclipses Gargantua (uEclipse -> 1), ONLY the directional cast shadow fades away;
+  // ambient ocean & diffuse environment brightness remain untouched so ocean blends seamlessly into the wave base.
+  float rawGargShadow = getShadowMask();
+  float gargShadow = mix(rawGargShadow, 1.0, uEclipse);
+
   // Combine refracted shallow underwater world & choppy reflection via physical Fresnel
-  vec3 col = mix(underWater, reflCol, fresnel);
+  vec3 col = mix(underWater * mix(0.36, 1.0, gargShadow), reflCol, fresnel);
+  col *= mix(0.56, 1.0, gargShadow);
 
   // --- ICONIC MILLER'S PLANET GARGANTUA SHIMMERING SILVER-GOLD GLITTER CORRIDOR ---
-  // Multi-lobe GGX microfacet glitter: wide pale-champagne haze sheen + crisp horizontal wave dashes + razor-sharp foreground sparkles!
-  // Smoothly eclipsed right inside the shadow trough directly beneath the looming MegaWave!
+  // Multi-lobe GGX microfacet glitter: completely extinguished when Gargantua is eclipsed by the wave!
   float grazingDamp = smoothstep(0.004, 0.048, NdotV);
-  float sunVis = (1.0 - uWaveShadow * 0.65) * (1.0 - waveFootProx * (0.55 + 0.42 * uWaveShadow));
+  float eclipseClear = pow(gargVis, 1.35);
+  float sunVis = (1.0 - uWaveShadow * 0.65) * (1.0 - waveFootProx * (0.55 + 0.42 * uWaveShadow)) * rawGargShadow * eclipseClear;
   float rBroad = clamp(0.24 + subRough * 0.62, 0.18, 0.50);
   float rMid   = clamp(0.078 + subRough * 0.38, 0.062, 0.28);
   float rSharp = clamp(0.022 + subRough * 0.20, 0.018, 0.14);
@@ -486,11 +509,11 @@ void main() {
   vec3 glintSparkle   = vec3(1.00, 0.97, 0.90);
   col += (glintChampagne * (specBroad + specMid * 0.80) + glintSparkle * (specMid * 0.20 + specMicro)) * (0.28 + 0.72 * fresnel) * sunVis * mix(0.35, 1.0, grazingDamp);
 
-  // Broad overcast sky sheen across ALL wave fronts (occluded smoothly by looming MegaWave wall & damped at grazing horizon!)
+  // Gargantua-azimuth sky-break sheen (also vanishes when eclipsed so no bright lane points toward the blocked black hole!)
   vec3 Lsky = normalize(vec3(uGargantuaDir.x * 0.30, 0.44, uGargantuaDir.z * 0.72));
   float skyGlint = min(ggxSpec(N, V, Lsky, clamp(0.14 + subRough * 0.42, 0.12, 0.40)), 4.8) * 0.052;
   float skyMicro = min(ggxSpec(Nmicro, V, Lsky, clamp(0.036 + subRough * 0.22, 0.032, 0.20)), 18.0) * 0.032 * (1.0 - smoothstep(14.0, 130.0, dist));
-  float skyOccl = (1.0 - waveFootProx * 0.92) * grazingDamp;
+  float skyOccl = (1.0 - waveFootProx * 0.92) * grazingDamp * eclipseClear;
   col += vec3(0.84, 0.90, 0.94) * (skyGlint + skyMicro) * (0.30 + 0.70 * fresnel) * (1.0 - uWaveShadow * 0.42) * skyOccl;
 
   // --- AUTOMATIC PHYSICAL CONTACT MENISCUS FOAM & DELICATE CELLULAR WAKE TRAILS ---
@@ -544,7 +567,7 @@ void main() {
     foamMask = max(foamMask, clamp(lacyFoam, 0.0, 0.66));
   }
 
-  vec3 foamCol = mix(vec3(0.76, 0.80, 0.83), vec3(0.42, 0.49, 0.56), uWaveShadow * 0.52);
+  vec3 foamCol = mix(vec3(0.76, 0.80, 0.83), vec3(0.42, 0.49, 0.56), uWaveShadow * 0.52) * mix(0.54, 1.0, gargShadow);
   col = mix(col, foamCol, clamp(foamMask, 0.0, 0.84));
 
   // Expanding 3D Tactical Hydro-Sonar Acoustic Wave Ring (crisp dual-harmonic cyan pulse!)
@@ -573,7 +596,7 @@ void main() {
   // clamp fog distance to the wave toe so distant 3km horizon fog NEVER bleeds through as a bright 2px seam line!
   vec3 viewHoriz = normalize(vec3(-V.x, 0.0, -V.z) + vec3(0.0, 0.0, 1e-5));
   vec3 gargHoriz = normalize(vec3(uGargantuaDir.x, 0.0, uGargantuaDir.z));
-  float azimGlow = pow(clamp(dot(viewHoriz, gargHoriz), 1e-5, 1.0), 4.0) * (1.0 - uWaveShadow * 0.55);
+  float azimGlow = pow(clamp(dot(viewHoriz, gargHoriz), 1e-5, 1.0), 4.0) * (1.0 - uWaveShadow * 0.55) * gargVis;
   vec3 horizonFog = mix(uHorizonColor, uHorizonColor * vec3(0.68, 0.74, 0.81), uWaveShadow * 0.52);
   horizonFog += vec3(0.10, 0.085, 0.062) * azimGlow;
   float behindWave = max(0.0, arcDist - waveR);
@@ -611,43 +634,50 @@ export class ShallowOcean {
     // 2. High-density adaptive polar ring ocean mesh
     const waterGeo = this.buildAdaptiveOceanGeometry();
 
-    this.uniforms = {
-      uTime: { value: 0 },
-      uDrawDown: { value: 0 },
-      uWaveZ: { value: -2400 },
-      uWaveShadow: { value: 0 },
-      uFogDensity: { value: SHARED_FOG_DENSITY },
-      uCameraNear: { value: 0.25 },
-      uCameraFar: { value: 5000 },
-      uSimCenter: { value: new THREE.Vector2(0, 0) },
-      uSimSpan: { value: waterSim.worldSpan },
-      uSimPacked: { value: waterSim.isPacked ? 1 : 0 },
-      uSimTex: { value: waterSim.getTexture() },
-      uReflMatrix: { value: new THREE.Matrix4() },
-      uReflectionTex: { value: null },
-      uRefractionTex: { value: null },
-      uRefractionDepthTex: { value: null },
-      uHorizonColor: { value: SKY_HORIZON_COLOR.clone() },
-      uGargantuaDir: { value: GARGANTUA_DIR.clone() },
-      uLaunchGlow: { value: 0 },
-      uLaunchPos: { value: new THREE.Vector3(0, 0, 0) },
-      uSonarOrigin: { value: new THREE.Vector2(0, 0) },
-      uSonarRadius: { value: 0 },
-      uSonarAlpha: { value: 0 },
-      uSurgeZ: { value: -9999 },
-      uSurgeStrength: { value: 0 },
-    };
+    this.uniforms = THREE.UniformsUtils.merge([
+      THREE.UniformsLib.lights,
+      {
+        uTime: { value: 0 },
+        uDrawDown: { value: 0 },
+        uWaveZ: { value: -2400 },
+        uWaveShadow: { value: 0 },
+        uEclipse: { value: 0 },
+        uFogDensity: { value: SHARED_FOG_DENSITY },
+        uCameraNear: { value: 0.25 },
+        uCameraFar: { value: 5000 },
+        uSimCenter: { value: new THREE.Vector2(0, 0) },
+        uSimSpan: { value: waterSim.worldSpan },
+        uSimPacked: { value: waterSim.isPacked ? 1 : 0 },
+        uSimTex: { value: null },
+        uReflMatrix: { value: new THREE.Matrix4() },
+        uReflectionTex: { value: null },
+        uRefractionTex: { value: null },
+        uRefractionDepthTex: { value: null },
+        uHorizonColor: { value: SKY_HORIZON_COLOR.clone() },
+        uGargantuaDir: { value: GARGANTUA_DIR.clone() },
+        uLaunchGlow: { value: 0 },
+        uLaunchPos: { value: new THREE.Vector3(0, 0, 0) },
+        uSonarOrigin: { value: new THREE.Vector2(0, 0) },
+        uSonarRadius: { value: 0 },
+        uSonarAlpha: { value: 0 },
+        uSurgeZ: { value: -9999 },
+        uSurgeStrength: { value: 0 },
+      },
+    ]);
+    this.uniforms.uSimTex.value = waterSim.getTexture();
 
     const waterMat = new THREE.ShaderMaterial({
       vertexShader: WATER_VERT,
       fragmentShader: WATER_FRAG,
       uniforms: this.uniforms,
+      lights: true,
       transparent: false,
       depthWrite: true,
       fog: false,
     });
 
     this.waterMesh = new THREE.Mesh(waterGeo, waterMat);
+    this.waterMesh.receiveShadow = true;
     this.waterMesh.frustumCulled = false;
     this.waterMesh.renderOrder = 1;
     this.group.add(this.waterMesh);
@@ -718,6 +748,7 @@ export class ShallowOcean {
     waveZ: number,
     drawDown: number,
     waveShadow: number,
+    eclipse: number,
     waterSim: WaterSimulation,
     launchGlow: number,
     launchPos: THREE.Vector3,
@@ -728,6 +759,7 @@ export class ShallowOcean {
     this.uniforms.uWaveZ.value = waveZ;
     this.uniforms.uDrawDown.value = drawDown;
     this.uniforms.uWaveShadow.value = waveShadow;
+    this.uniforms.uEclipse.value = eclipse;
     this.uniforms.uSimCenter.value.copy(waterSim.center);
     this.uniforms.uSimTex.value = waterSim.getTexture();
     this.uniforms.uLaunchGlow.value = launchGlow;

@@ -200,9 +200,10 @@ export class GameplayDirector {
     };
   }
 
-  public computeRank(elapsedSec: number, installedCount: number): 'S' | 'A' | 'B' | 'C' {
-    if (installedCount >= 5 && elapsedSec < 175 && this.perfectWelds >= 3) return 'S';
-    if (installedCount >= 5 && elapsedSec < 235) return 'A';
+  public computeRank(elapsedSec: number, installedCount: number, totalDuration = 300): 'S' | 'A' | 'B' | 'C' {
+    const dur = Math.max(60, totalDuration);
+    if (installedCount >= 5 && elapsedSec < dur * 0.58 && this.perfectWelds >= 3) return 'S';
+    if (installedCount >= 5 && elapsedSec < dur * 0.78) return 'A';
     if (installedCount >= 5) return 'B';
     return 'C';
   }
@@ -218,7 +219,8 @@ export class GameplayDirector {
     isRepairing: boolean,
     carriedPartId: PartId | null,
     timeRemaining: number,
-    hooks: GameplayEventHooks
+    hooks: GameplayEventHooks,
+    totalDuration = 300
   ): void {
     // 1. Hydro-Sonar ring expansion & signal lock timer
     if (this.sonarCooldown > 0) this.sonarCooldown = Math.max(0, this.sonarCooldown - dt);
@@ -251,7 +253,7 @@ export class GameplayDirector {
       if (this.nextSurgeTimer <= 0 && timeRemaining > 22) {
         this.triggerPrecursorSurge(pz, hooks);
         // Surges accelerate as the mega-wave draws closer!
-        const urgency = THREE.MathUtils.clamp(timeRemaining / 300, 0.35, 1.0);
+        const urgency = THREE.MathUtils.clamp(timeRemaining / Math.max(1, totalDuration), 0.35, 1.0);
         this.nextSurgeTimer = 24 + urgency * 18;
       }
     } else {

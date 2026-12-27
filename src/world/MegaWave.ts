@@ -171,6 +171,8 @@ precision highp float;
 uniform float uTime;
 uniform float uCurl;
 uniform float uWaveShadow;
+uniform float uEclipse;
+uniform float uEclipseRim;
 uniform float uProgress;
 uniform float uFogDensity;
 uniform float uClipWater;
@@ -389,32 +391,38 @@ void main() {
   float rMid   = clamp(0.078 + subRough * 0.38, 0.062, 0.28);
   vec3 Lcorridor = normalize(vec3(uGargantuaDir.x, max(uGargantuaDir.y * 0.92, 0.15), uGargantuaDir.z));
   // Matches ShallowOcean's sunVis right at distToWave = 0, then fades naturally as wall curves steep!
-  float apronSunVis = (1.0 - uWaveShadow * 0.65) * (1.0 - (0.55 + 0.42 * uWaveShadow)) * apronMask * mix(0.35, 1.0, grazingDamp);
+  float gargVis = clamp(1.0 - uEclipse, 0.0, 1.0);
+  float apronSunVis = (1.0 - uWaveShadow * 0.65) * (1.0 - (0.55 + 0.42 * uWaveShadow)) * apronMask * mix(0.35, 1.0, grazingDamp) * gargVis;
   float corrBroad = min(wGgxSpec(N, V, Lcorridor, rBroad), 3.4) * 0.155;
   float corrMid   = min(wGgxSpec(N, V, Lcorridor, rMid), 11.0) * 0.125;
   col += vec3(1.00, 0.91, 0.74) * (corrBroad + corrMid) * (0.28 + 0.72 * oceanFresnel) * apronSunVis;
 
   vec3 LskyOcean = normalize(vec3(uGargantuaDir.x * 0.30, 0.44, uGargantuaDir.z * 0.72));
   float skyGlint = min(wGgxSpec(N, V, LskyOcean, clamp(0.14 + subRough * 0.42, 0.12, 0.40)), 4.8) * 0.052;
-  col += vec3(0.84, 0.90, 0.94) * skyGlint * (0.30 + 0.70 * oceanFresnel) * (1.0 - uWaveShadow * 0.42) * 0.08 * grazingDamp * apronMask;
+  col += vec3(0.84, 0.90, 0.94) * skyGlint * (0.30 + 0.70 * oceanFresnel) * (1.0 - uWaveShadow * 0.42) * 0.08 * grazingDamp * apronMask * gargVis;
 
-  // Wet crisp specular glints dancing across choppy wave-face ridges & breaking chutes
+  // Wet crisp specular glints dancing across choppy wave-face ridges & breaking chutes (fades when eclipsed)
   vec3 Lspec = normalize(uGargantuaDir + vec3(0.0, 0.26, 0.74));
   vec3 H = normalize(Lspec + V);
   float NdotH = max(1e-5, dot(N, H));
   float specBroad = pow(NdotH, 24.0) * (0.07 + wallChop1 * 0.14);
   float specCrisp = pow(NdotH, 84.0) * (0.14 + wallChop2 * 0.36 + microChop * 0.24 * nearFade);
-  col += vec3(0.84, 0.91, 0.94) * (specBroad + specCrisp) * smoothstep(0.16, 0.95, vFaceFrac) * (1.0 - uWaveShadow * 0.40);
+  col += vec3(0.84, 0.91, 0.94) * (specBroad + specCrisp) * smoothstep(0.16, 0.95, vFaceFrac) * (1.0 - uWaveShadow * 0.40) * mix(0.22, 1.0, gargVis);
 
   // Translucent emerald-teal subsurface backlighting along thin upper crest + Gargantua azimuth boost
   vec3 viewHoriz = normalize(vec3(-V.x, 0.0, -V.z) + vec3(0.0, 0.0, 1e-5));
   vec3 gargHoriz = normalize(vec3(uGargantuaDir.x, 0.0, uGargantuaDir.z));
   float gargAlign = pow(clamp(dot(viewHoriz, gargHoriz), 1e-5, 1.0), 2.5);
+  float gargCoronaAlign = pow(clamp(dot(viewHoriz, gargHoriz), 1e-5, 1.0), 16.0);
   float azimGlowFog = pow(clamp(dot(viewHoriz, gargHoriz), 1e-5, 1.0), 4.0);
 
   float sssBand = smoothstep(0.54, 0.94, vFaceFrac) * (1.0 - smoothstep(0.93, 1.0, vFaceFrac));
   vec3 sssCol = mix(vec3(0.036, 0.128, 0.132), vec3(0.078, 0.162, 0.155), gargAlign);
-  col += sssCol * sssBand * (0.35 + wallChop1 * 0.35 + primaryChute * 0.30) * (0.68 + uProgress * 0.55);
+  col += sssCol * sssBand * (0.35 + wallChop1 * 0.35 + primaryChute * 0.30) * (0.68 + uProgress * 0.55 + uEclipseRim * 0.85);
+
+  // Subtle backlit silver-champagne eclipse rim along the breaking lip right where Gargantua is grazed/occluded
+  float eclipseRimBand = smoothstep(0.84, 0.985, vFaceFrac) * (1.0 - smoothstep(0.985, 1.0, vFaceFrac));
+  col += vec3(0.98, 0.87, 0.68) * eclipseRimBand * gargCoronaAlign * uEclipseRim * 0.72;
 
   // --- ORGANIC BROKEN CURVED FOAM VEINS & RAGGED BREAKING CREST FROTH ---
   float lacyBreakup = smoothstep(0.36, 0.86, wallChop1 * 0.44 + wallChop2 * 0.32 + microChop * 0.30);
@@ -432,12 +440,12 @@ void main() {
 
   float totalFoam = clamp(sweepVeins + crestFroth + spindrift, 0.0, 0.86);
   vec3 foamCol = mix(vec3(0.79, 0.84, 0.86), vec3(0.45, 0.53, 0.59), uWaveShadow * 0.45);
-  foamCol += vec3(0.09, 0.075, 0.052) * gargAlign * crestBand * (1.0 - uWaveShadow * 0.55);
+  foamCol += vec3(0.14, 0.115, 0.080) * gargAlign * crestBand * (1.0 - uWaveShadow * 0.55) * (gargVis + uEclipseRim * 0.65);
   col = mix(col, foamCol, totalFoam);
 
-  // --- EXACT ATMOSPHERIC PERSPECTIVE (ZERO ARTIFICIAL BASE FOG BAND!) ---
+  // --- EXACT ATMOSPHERIC PERSPECTIVE (IDENTICAL TO ShallowOcean.ts -> SEAMLESS WATERLINE!) ---
   vec3 fogCol = mix(uHorizonColor, uHorizonColor * vec3(0.68, 0.74, 0.81), uWaveShadow * 0.52);
-  fogCol += vec3(0.10, 0.085, 0.062) * azimGlowFog * (1.0 - uWaveShadow * 0.55);
+  fogCol += vec3(0.10, 0.085, 0.062) * azimGlowFog * (1.0 - uWaveShadow * 0.55) * gargVis;
 
   // Soft backlit misty feathering along the breaking crest rim
   float crestMistRim = smoothstep(0.87 - (crestTurb - 0.5) * 0.08, 1.0, vFaceFrac);
@@ -556,6 +564,22 @@ void main() {
 }
 `;
 
+/** Exact JS mirror of RIDGE_MOD_GLSL so geometric Gargantua eclipse matches the rendered crest pixel-for-pixel. */
+function ridgeHeightModJs(ang: number, t: number): number {
+  let r = 0.97;
+  r += 0.064 * Math.sin(ang * 1.80 + 0.75 + t * 0.010);
+  r += 0.036 * Math.cos(ang * 3.85 - 1.35 - t * 0.016);
+  r += 0.021 * Math.sin(ang * 8.00 + 2.10 + t * 0.026);
+  r += 0.012 * Math.cos(ang * 16.2 - 0.85 - t * 0.040);
+  r += 0.007 * Math.sin(ang * 31.5 + 1.45 + t * 0.058);
+  return clamp(r, 0.82, 1.14);
+}
+
+const GARG_ELEV_RAD = Math.asin(GARGANTUA_DIR.y);
+const GARG_HORIZ_LEN = Math.hypot(GARGANTUA_DIR.x, GARGANTUA_DIR.z);
+const GARG_UX = GARGANTUA_DIR.x / GARG_HORIZ_LEN;
+const GARG_UZ = GARGANTUA_DIR.z / GARG_HORIZ_LEN;
+
 export class MegaWave {
   public readonly group = new THREE.Group();
   public readonly mainMesh: THREE.Mesh;
@@ -564,6 +588,11 @@ export class MegaWave {
   public waveZ = WAVE_START_Z;
   public currentHeight = 320;
   public shadowFactor = 0;
+  /** 0 = Gargantua fully visible above wave crest, 1 = wave crest completely eclipses Gargantua */
+  public eclipseFactor = 0;
+  /** 0..1 grazing corona rim intensity peaking during partial eclipse */
+  public eclipseRim = 0;
+  private currentCurl = 0.28;
 
   constructor() {
     const geo = this.buildWaveGrid(360, 128);
@@ -574,6 +603,8 @@ export class MegaWave {
       uCurl: { value: 0.28 },
       uWaveZ: { value: this.waveZ },
       uWaveShadow: { value: 0 },
+      uEclipse: { value: 0 },
+      uEclipseRim: { value: 0 },
       uProgress: { value: 0 },
       uFogDensity: { value: SHARED_FOG_DENSITY },
       uClipWater: { value: 0 },
@@ -669,22 +700,80 @@ export class MegaWave {
     return clamp(1 - this.getWaveDistance(0) / 1350, 0, 1);
   }
 
-  public update(time: number, timeRemaining: number): void {
-    const elapsedFrac = clamp(1 - timeRemaining / TOTAL_MISSION_TIME, 0, 1);
+  /**
+   * Exact geometric line-of-sight eclipse test:
+   * Intersects the ray from observerPos toward GARGANTUA_DIR with the curved wave crest arc,
+   * evaluates the exact ridge height at that azimuth, and compares elevation angles against
+   * Gargantua's luminous disk angular span.
+   */
+  private computeGargantuaEclipse(observerPos: THREE.Vector3, time: number): void {
+    const arcRadius = Math.max(2800, Math.abs(this.waveZ) + 2800);
+    const zCenter = this.waveZ + arcRadius;
+    // Crest peak sits at f = 1.0 (s = 0.90) in WAVE_VERT
+    const rOffset = 355 - this.currentCurl * 72;
+    const totalR = arcRadius + rOffset;
+
+    const dx = observerPos.x;
+    const dz = observerPos.z - zCenter;
+    const b = dx * GARG_UX + dz * GARG_UZ;
+    const c = dx * dx + dz * dz - totalR * totalR;
+    const disc = b * b - c;
+
+    if (disc <= 0 || c >= 0) {
+      this.eclipseFactor = 1;
+      this.eclipseRim = 0;
+      return;
+    }
+
+    const horizDist = -b + Math.sqrt(disc);
+    if (horizDist <= 1) {
+      this.eclipseFactor = 1;
+      this.eclipseRim = 0;
+      return;
+    }
+
+    const hitX = observerPos.x + GARG_UX * horizDist;
+    const hitZ = observerPos.z + GARG_UZ * horizDist;
+    const theta = Math.atan2(hitX, zCenter - hitZ);
+    const gX = theta / 1.18;
+    const endTaper = 1 - smoothstep(0.74, 0.99, Math.abs(gX));
+    const ridgeMod = ridgeHeightModJs(theta * 2.0, time);
+    const crestY = 0.04 + this.currentHeight * ridgeMod * endTaper;
+
+    const crestElev = Math.atan2(crestY - observerPos.y, horizDist);
+    // Gargantua luminous accretion ring spans roughly [GARG_ELEV - 0.052, GARG_ELEV + 0.036] rad
+    this.eclipseFactor = clamp(smoothstep(GARG_ELEV_RAD - 0.052, GARG_ELEV_RAD + 0.036, crestElev), 0, 1);
+    // Corona rim glow peaks sharply during partial eclipse as crest grazes the bright lensed ring
+    const rimDelta = (crestElev - (GARG_ELEV_RAD - 0.008)) / 0.046;
+    this.eclipseRim = Math.exp(-rimDelta * rimDelta);
+  }
+
+  public update(
+    time: number,
+    timeRemaining: number,
+    observerPos?: THREE.Vector3,
+    totalDuration = TOTAL_MISSION_TIME
+  ): void {
+    const elapsedFrac = clamp(1 - timeRemaining / Math.max(1, totalDuration), 0, 1);
     const accelCurve = Math.pow(elapsedFrac, 1.38);
     this.waveZ = WAVE_START_Z + (WAVE_IMPACT_Z - WAVE_START_Z) * accelCurve;
 
     const progress = accelCurve;
     this.currentHeight = 320 + progress * 255;
     const curl = 0.26 + smoothstep(0.18, 0.96, progress) * 0.78;
+    this.currentCurl = curl;
     const dist = this.getWaveDistance(0);
     this.shadowFactor = clamp(smoothstep(950, 60, dist), 0, 1);
+
+    this.computeGargantuaEclipse(observerPos ?? new THREE.Vector3(0, 1.6, 0), time);
 
     this.uniforms.uTime.value = time;
     this.uniforms.uWaveZ.value = this.waveZ;
     this.uniforms.uHeight.value = this.currentHeight;
     this.uniforms.uCurl.value = curl;
     this.uniforms.uWaveShadow.value = this.shadowFactor;
+    this.uniforms.uEclipse.value = this.eclipseFactor;
+    this.uniforms.uEclipseRim.value = this.eclipseRim;
     this.uniforms.uProgress.value = progress;
   }
 

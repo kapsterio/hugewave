@@ -8,11 +8,12 @@ export class AudioEngine {
   private noiseBuffer: AudioBuffer | null = null;
   private lastTickTime = 0;
   private muted = false;
+  private paused = false;
   private started = false;
 
   public unlock(): void {
     if (this.started) {
-      if (this.ctx?.state === 'suspended') {
+      if (!this.paused && this.ctx?.state === 'suspended') {
         void this.ctx.resume();
       }
       return;
@@ -99,8 +100,20 @@ export class AudioEngine {
     return this.muted;
   }
 
+  public setPaused(p: boolean): void {
+    this.paused = p;
+    if (!this.ctx) return;
+    if (p) {
+      if (this.ctx.state === 'running') {
+        void this.ctx.suspend();
+      }
+    } else if (this.ctx.state === 'suspended') {
+      void this.ctx.resume();
+    }
+  }
+
   public update(waveProximity: number, isPlaying: boolean, isWelding: boolean): void {
-    if (!this.ctx || !this.oceanGain || !this.droneGain || !this.weldGain) return;
+    if (this.paused || !this.ctx || !this.oceanGain || !this.droneGain || !this.weldGain) return;
     const now = this.ctx.currentTime;
 
     this.oceanGain.gain.setTargetAtTime(0.12 + waveProximity * 0.58, now, 0.15);

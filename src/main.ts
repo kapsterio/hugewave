@@ -8,6 +8,8 @@ import { ShaderPass } from 'three/examples/jsm/postprocessing/ShaderPass.js';
 
 import {
   CompassMarker,
+  MAX_MISSION_DURATION,
+  MIN_MISSION_DURATION,
   MissionPhase,
   PART_DEFINITIONS,
   PartId,
@@ -251,7 +253,9 @@ class GameApp {
   private suitSurgeWetness = 0.14;
 
   private phase: MissionPhase = 'title';
+  private paused = false;
   private quality: QualityTier = 'ultra';
+  private missionDuration = TOTAL_MISSION_TIME;
   private timeRemaining = TOTAL_MISSION_TIME;
   private elapsedTime = 0;
   private missionElapsed = 0;
@@ -342,29 +346,29 @@ class GameApp {
       if (hdriEnv) this.scene.environment = hdriEnv;
     });
 
-    // Dramatic overcast storm daylight matching Gargantua sky
-    this.hemiLight = new THREE.HemisphereLight(0xd0dee8, 0x1a2630, 1.10);
+    // Dramatic overcast daylight with Gargantua as the dominant warm-champagne key light
+    this.hemiLight = new THREE.HemisphereLight(0xc8d8e4, 0x16212a, 0.68);
     this.scene.add(this.hemiLight);
 
-    this.sunLight = new THREE.DirectionalLight(0xf6ede0, 2.35);
-    this.sunLight.position.copy(GARGANTUA_DIR).multiplyScalar(120);
+    this.sunLight = new THREE.DirectionalLight(0xffe9cc, 3.10);
+    this.sunLight.position.copy(GARGANTUA_DIR).multiplyScalar(140);
     this.sunLight.castShadow = true;
     this.sunLight.shadow.mapSize.set(2048, 2048);
     this.sunLight.shadow.camera.near = 20;
-    this.sunLight.shadow.camera.far = 260;
-    // Tight hero shadow frustum (~2.1cm/texel) for razor-crisp close-up astronaut & Ranger shadows
-    const sc = 22;
+    this.sunLight.shadow.camera.far = 280;
+    // Wide 84m x 84m shadow frustum (~4.1cm/texel) covering Ranger, astronaut & surrounding wreckage
+    const sc = 42;
     this.sunLight.shadow.camera.left = -sc;
     this.sunLight.shadow.camera.right = sc;
     this.sunLight.shadow.camera.top = sc;
     this.sunLight.shadow.camera.bottom = -sc;
-    this.sunLight.shadow.bias = -0.00028;
-    this.sunLight.shadow.normalBias = 0.020;
+    this.sunLight.shadow.bias = -0.00032;
+    this.sunLight.shadow.normalBias = 0.024;
     this.scene.add(this.sunLight);
     this.scene.add(this.sunLight.target);
 
-    // Subtle cool sky bounce fill so shadow side of hull/suit retains crisp form
-    this.fillLight = new THREE.DirectionalLight(0x9fb8ca, 0.56);
+    // Subtle cool sky bounce fill so shadow side of hull/suit retains sculptural form without washing out shadows
+    this.fillLight = new THREE.DirectionalLight(0x9fb8ca, 0.34);
     this.fillLight.position.set(-45, 28, 68);
     this.scene.add(this.fillLight);
 
@@ -466,6 +470,9 @@ class GameApp {
     this.hud = new HUD(document.getElementById('hud-root')!, {
       onStart: () => this.startGame(),
       onRetry: () => this.resetGame(true),
+      onReturnTitle: () => this.resetGame(false),
+      onTogglePause: () => this.togglePause(),
+      onSetDuration: (sec) => this.setMissionDuration(sec),
       onToggleQuality: (q) => this.setQuality(q),
       onToggleMute: () => this.toggleMute(),
     });
@@ -606,7 +613,7 @@ class GameApp {
     }
 
     this.installDebugBridge();
-    this.wave.update(0, this.timeRemaining);
+    this.wave.update(0, this.timeRemaining, undefined, this.missionDuration);
     this.ranger.update(0, 0, 0);
     this.ready = true;
     this.loop(performance.now());
@@ -635,8 +642,51 @@ class GameApp {
     this.audio.setMuted(!this.audio.isMuted());
   }
 
+  public setPaused(p: boolean): void {
+    if (p && this.phase !== 'playing' && this.phase !== 'launching') return;
+    if (this.paused === p) return;
+    this.paused = p;
+    this.audio.setPaused(p);
+    if (p) {
+      this.keys.clear();
+      this.isDragging = false;
+      if (document.pointerLockElement === this.canvas) {
+        document.exitPointerLock?.();
+      }
+    } else {
+      this.lastFrameMs = performance.now();
+    }
+  }
+
+  public togglePause(): void {
+    if (this.phase !== 'playing' && this.phase !== 'launching') return;
+    this.setPaused(!this.paused);
+  }
+
+  public setMissionDuration(seconds: number): void {
+    const clamped = THREE.MathUtils.clamp(Math.round(seconds), MIN_MISSION_DURATION, MAX_MISSION_DURATION);
+    this.missionDuration = clamped;
+    if (this.phase === 'title') {
+      this.timeRemaining = clamped;
+      this.lastWarnedMinute = Math.ceil(clamped / 60);
+      if (this.ready) {
+        this.wave.update(this.elapsedTime, clamped * (235 / 300), this.astronautCtrl?.position, clamped);
+      }
+    } else if (this.phase === 'playing') {
+      this.timeRemaining = THREE.MathUtils.clamp(clamped - this.missionElapsed, 10, clamped);
+      this.lastWarnedMinute = Math.ceil(this.timeRemaining / 60);
+      if (this.ready) {
+        this.wave.update(this.elapsedTime, this.timeRemaining, this.astronautCtrl?.position, clamped);
+      }
+    }
+  }
+
   public startGame(): void {
     this.audio.unlock();
+    this.paused = false;
+    this.audio.setPaused(false);
+    this.timeRemaining = this.missionDuration;
+    this.lastWarnedMinute = Math.ceil(this.missionDuration / 60);
     this.phase = 'playing';
     this.subtitleText = 'CASE: Five Ranger modules separated on splashdown. Recover them before the wall arrives.';
     this.subtitleTimer = 8.5;
@@ -645,13 +695,15 @@ class GameApp {
   }
 
   public resetGame(autoStart = false): void {
-    this.timeRemaining = TOTAL_MISSION_TIME;
+    this.paused = false;
+    this.audio.setPaused(false);
+    this.timeRemaining = this.missionDuration;
     this.missionElapsed = 0;
     this.launchTime = 0;
     this.carriedPartId = null;
     this.repairHoldTime = 0;
     this.repairingPartId = null;
-    this.lastWarnedMinute = 5;
+    this.lastWarnedMinute = Math.ceil(this.missionDuration / 60);
     this.forceDebugRepair = false;
     this.director.reset();
     this.astronautCtrl.isCarrying = false;
@@ -775,13 +827,20 @@ class GameApp {
     });
 
     window.addEventListener('keydown', (e) => {
-      this.keys.add(e.code);
+      if ((e.code === 'KeyP' || e.code === 'Escape') && !e.repeat && (this.phase === 'playing' || this.phase === 'launching')) {
+        e.preventDefault();
+        this.togglePause();
+        return;
+      }
       if (e.code === 'KeyM') this.toggleMute();
-      if (e.code === 'KeyV') this.cameraCtrl.firstPerson = !this.cameraCtrl.firstPerson;
       if (e.code === 'F3') {
         e.preventDefault();
         this.showTelemetry = !this.showTelemetry;
       }
+      if (this.paused) return;
+
+      this.keys.add(e.code);
+      if (e.code === 'KeyV') this.cameraCtrl.firstPerson = !this.cameraCtrl.firstPerson;
       if (e.code === 'KeyQ' && this.phase === 'playing') {
         this.throwCarriedPart();
       }
@@ -829,6 +888,7 @@ class GameApp {
 
     window.addEventListener('keyup', (e) => {
       this.keys.delete(e.code);
+      if (this.paused) return;
       if (e.code === 'KeyE') {
         this.repairHoldTime = 0;
         this.repairingPartId = null;
@@ -845,7 +905,7 @@ class GameApp {
 
     this.canvas.addEventListener('mousedown', (e) => {
       this.audio.unlock();
-      if (this.phase !== 'playing') return;
+      if (this.phase !== 'playing' || this.paused) return;
       if (e.button === 2) {
         this.director.triggerSonar(this.astronautCtrl.position.x, this.astronautCtrl.position.z, this.gameplayHooks);
         return;
@@ -870,7 +930,7 @@ class GameApp {
     });
 
     window.addEventListener('mousemove', (e) => {
-      if (this.phase !== 'playing') return;
+      if (this.phase !== 'playing' || this.paused) return;
       if (document.pointerLockElement === this.canvas) {
         this.cameraCtrl.addLookDelta(e.movementX, e.movementY);
       } else if (this.isDragging) {
@@ -881,11 +941,15 @@ class GameApp {
     });
 
     this.canvas.addEventListener('wheel', (e) => {
-      if (this.phase === 'playing') this.cameraCtrl.addZoomDelta(e.deltaY);
+      if (this.phase === 'playing' && !this.paused) this.cameraCtrl.addZoomDelta(e.deltaY);
     }, { passive: true });
 
     document.addEventListener('pointerlockchange', () => {
+      const wasLocked = this.pointerLocked;
       this.pointerLocked = document.pointerLockElement === this.canvas;
+      if (wasLocked && !this.pointerLocked && (this.phase === 'playing' || this.phase === 'launching') && !this.paused) {
+        this.setPaused(true);
+      }
     });
   }
 
@@ -895,7 +959,8 @@ class GameApp {
 
     // 1. If all 5 installed (or Emergency 4/5 Override in final 45s) & near boarding ramp -> IGNITE & LAUNCH!
     const installedCount = this.getInstalledCount();
-    const canLaunch = installedCount === 5 || (installedCount >= 4 && this.timeRemaining <= 45);
+    const emergencyThreshold = Math.min(45, this.missionDuration * 0.25);
+    const canLaunch = installedCount === 5 || (installedCount >= 4 && this.timeRemaining <= emergencyThreshold);
     if (canLaunch && !this.carriedPartId) {
       const rampPos = this.ranger.getBoardingWorldPos();
       if (Math.hypot(px - rampPos.x, pz - rampPos.z) < 6.8) {
@@ -995,7 +1060,8 @@ class GameApp {
 
     const installedCount = this.getInstalledCount();
     const relayInstalled = this.salvageObjects.some((s) => s.def.id === 'relay' && s.installed);
-    const emergencyLaunchReady = installedCount === 4 && this.timeRemaining <= 45;
+    const emergencyThreshold = Math.min(45, this.missionDuration * 0.25);
+    const emergencyLaunchReady = installedCount === 4 && this.timeRemaining <= emergencyThreshold;
     const holdingE = this.keys.has('KeyE');
 
     if ((installedCount === 5 || emergencyLaunchReady) && !this.carriedPartId) {
@@ -1141,7 +1207,8 @@ class GameApp {
     // Ranger marker
     const rampPos = this.ranger.getBoardingWorldPos();
     const installed = this.getInstalledCount();
-    const canBoard = installed === 5 || (installed >= 4 && this.timeRemaining <= 45);
+    const emergencyThreshold = Math.min(45, this.missionDuration * 0.25);
+    const canBoard = installed === 5 || (installed >= 4 && this.timeRemaining <= emergencyThreshold);
     addMarker(
       'ranger',
       canBoard ? 'BOARD' : 'RANGER',
@@ -1170,8 +1237,6 @@ class GameApp {
     requestAnimationFrame(this.loop);
     const rawDt = (now - this.lastFrameMs) / 1000;
     this.lastFrameMs = now;
-    const dt = Math.min(rawDt, 0.05);
-    this.elapsedTime += dt;
 
     // Live FPS tracking
     this.fpsAccum += rawDt;
@@ -1182,6 +1247,16 @@ class GameApp {
       this.fpsAccum = 0;
       this.fpsFrames = 0;
     }
+
+    // Freeze simulation, timers, physics, and audio while paused
+    if (this.paused && (this.phase === 'playing' || this.phase === 'launching')) {
+      this.composer.render();
+      this.syncHud(false, this.wave.getWaveDistance(this.astronautCtrl.position.z), null, null);
+      return;
+    }
+
+    const dt = Math.min(rawDt, 0.05);
+    this.elapsedTime += dt;
 
     // Gather WASD + Shift input
     const input = {
@@ -1234,13 +1309,15 @@ class GameApp {
       this.astronautCtrl.isRepairing && this.carriedPartId !== null,
       this.carriedPartId,
       this.timeRemaining,
-      this.gameplayHooks
+      this.gameplayHooks,
+      this.missionDuration
     );
 
-    // Update world wave state before motion so waveShadow drives brace tension
-    const waveTimeRef = this.phase === 'title' ? 235 : this.timeRemaining;
-    this.wave.update(this.elapsedTime, waveTimeRef);
+    // Update world wave state before motion so waveShadow & geometric Gargantua eclipse drive lighting/tension
+    const waveTimeRef = this.phase === 'title' ? this.missionDuration * (235 / 300) : this.timeRemaining;
+    this.wave.update(this.elapsedTime, waveTimeRef, this.astronautCtrl.position, this.missionDuration);
     const waveShadow = this.wave.shadowFactor;
+    const eclipse = this.wave.eclipseFactor;
     const drawDown = this.wave.getDrawDownFactor();
 
     // Update Astronaut Kimodo SOMA-77 physics, contralateral gait, & continuous dual-ankle wakes!
@@ -1288,15 +1365,20 @@ class GameApp {
       !this.cameraCtrl.hasOverride()
     );
 
-    // Update lighting dynamically as giant wave looms overhead
-    this.sunLight.intensity = THREE.MathUtils.lerp(2.05, 0.62, waveShadow);
-    this.hemiLight.intensity = THREE.MathUtils.lerp(1.15, 0.56, waveShadow);
+    // Only Gargantua's direct light & cast shadows are cut off by the eclipse;
+    // all diffuse ambient/sky/environment lights remain untouched.
+    const eclipseClear = Math.pow(Math.max(0, 1 - eclipse), 1.15);
+    const baseSunIntensity = THREE.MathUtils.lerp(3.10, 0.72, waveShadow);
+    this.sunLight.intensity = baseSunIntensity * eclipseClear;
+    this.sunLight.shadow.intensity = eclipseClear;
+
+    this.hemiLight.intensity = THREE.MathUtils.lerp(0.68, 0.36, waveShadow);
     // Texel-snapped shadow camera centered on player/ship area
     const snap = 1.0;
     const sx = Math.round(this.astronautCtrl.position.x / snap) * snap;
     const sz = Math.round(this.astronautCtrl.position.z / snap) * snap;
     this.sunLight.target.position.set(sx, 0, sz);
-    this.sunLight.position.copy(GARGANTUA_DIR).multiplyScalar(120).add(this.sunLight.target.position);
+    this.sunLight.position.copy(GARGANTUA_DIR).multiplyScalar(140).add(this.sunLight.target.position);
 
     // Update salvage beacons & flares
     for (let i = 0; i < this.salvageObjects.length; i++) {
@@ -1377,6 +1459,7 @@ class GameApp {
       this.wave.waveZ,
       drawDown,
       waveShadow,
+      eclipse,
       this.waterSim,
       launchGlow,
       this.ranger.exhaustWorldPos,
@@ -1485,6 +1568,10 @@ class GameApp {
     this.lastTriangles = this.renderer.info.render.triangles;
     this.renderer.info.autoReset = true;
 
+    this.syncHud(sheltered, waveDist, promptText, promptSub);
+  };
+
+  private syncHud(sheltered: boolean, waveDist: number, promptText: string | null, promptSub: string | null): void {
     // Sync HUD (1 hour on Miller's Planet = 7 years on Earth -> 1 minute = 0.1167 Earth years, displayed dramatically at 7.0 yrs/hr = ~0.117 yrs/min)
     const installedCountNow = this.getInstalledCount();
     const earthYearsLost = (this.missionElapsed / 3600) * 7.0;
@@ -1492,9 +1579,13 @@ class GameApp {
     const activeRepairProgress = isCuttingAvionics
       ? this.director.cutHoldProgress
       : this.repairHoldTime / this.repairDuration;
+    const emergencyThreshold = Math.min(45, this.missionDuration * 0.25);
+    const warnWin = Math.max(1, Math.min(65, this.missionDuration * 0.35));
 
     this.hud.update({
       phase: this.phase,
+      paused: this.paused,
+      missionDuration: this.missionDuration,
       timeRemaining: this.timeRemaining,
       earthYearsLost,
       waveDistance: waveDist,
@@ -1522,10 +1613,10 @@ class GameApp {
       emStatic: this.director.emStatic,
       weldGame: this.director.getWeldState(this.astronautCtrl.isRepairing && this.carriedPartId !== null),
       launchSpool: this.director.launchSpool,
-      emergencyLaunchReady: installedCountNow === 4 && this.timeRemaining <= 45,
+      emergencyLaunchReady: installedCountNow === 4 && this.timeRemaining <= emergencyThreshold,
       perfectWelds: this.director.perfectWelds,
       surgesSurvived: this.director.surgesSurvived,
-      missionRank: this.director.computeRank(this.missionElapsed, installedCountNow),
+      missionRank: this.director.computeRank(this.missionElapsed, installedCountNow, this.missionDuration),
       promptText,
       promptSubtext: promptSub,
       repairProgress: activeRepairProgress,
@@ -1542,17 +1633,20 @@ class GameApp {
       showTelemetry: this.showTelemetry,
       finalElapsed: this.missionElapsed,
       escapeAltitude: this.ranger.root.position.y,
-      waveWarningLevel: THREE.MathUtils.clamp((65 - this.timeRemaining) / 65, 0, 1),
+      waveWarningLevel: THREE.MathUtils.clamp((warnWin - this.timeRemaining) / warnWin, 0, 1),
     });
-  };
+  }
 
   private installDebugBridge(): void {
     window.__GAME_DEBUG__ = {
       startGame: () => this.startGame(),
       resetGame: () => this.resetGame(false),
+      setPaused: (paused: boolean) => this.setPaused(paused),
+      togglePause: () => this.togglePause(),
+      setMissionDuration: (seconds: number) => this.setMissionDuration(seconds),
       setTimeRemaining: (seconds: number) => {
-        this.timeRemaining = THREE.MathUtils.clamp(seconds, 0, TOTAL_MISSION_TIME);
-        this.wave.update(this.elapsedTime, this.timeRemaining);
+        this.timeRemaining = THREE.MathUtils.clamp(seconds, 0, this.missionDuration);
+        this.wave.update(this.elapsedTime, this.timeRemaining, this.astronautCtrl.position, this.missionDuration);
       },
       setCameraOverride: (pos, lookAt) => this.cameraCtrl.setOverride(pos, lookAt),
       clearCameraOverride: () => this.cameraCtrl.clearOverride(),
@@ -1617,7 +1711,7 @@ class GameApp {
       triggerWipeout: () => {
         this.timeRemaining = 0;
         this.phase = 'wiped_out';
-        this.wave.update(this.elapsedTime, 0);
+        this.wave.update(this.elapsedTime, 0, this.astronautCtrl.position, this.missionDuration);
       },
       setLaunchTime: (seconds: number) => {
         this.phase = 'launching';
@@ -1661,6 +1755,8 @@ class GameApp {
       }),
       getMetrics: () => ({
         phase: this.phase,
+        paused: this.paused,
+        missionDuration: this.missionDuration,
         fps: Number(this.currentFps.toFixed(1)),
         frameTimeMs: Number(this.currentFrameMs.toFixed(2)),
         drawCalls: this.lastDrawCalls,
@@ -1670,6 +1766,7 @@ class GameApp {
         timeRemaining: Number(this.timeRemaining.toFixed(2)),
         earthYearsLost: Number(((this.missionElapsed / 3600) * 7.0).toFixed(3)),
         waveDistance: Number(this.wave.getWaveDistance(this.astronautCtrl.position.z).toFixed(1)),
+        eclipseFactor: Number(this.wave.eclipseFactor.toFixed(3)),
         playerX: Number(this.astronautCtrl.position.x.toFixed(2)),
         playerZ: Number(this.astronautCtrl.position.z.toFixed(2)),
         playerY: Number(this.astronautCtrl.position.y.toFixed(2)),

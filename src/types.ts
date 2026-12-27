@@ -36,7 +36,10 @@ export interface PartRuntimeState {
   freed: boolean;
 }
 
-export const TOTAL_MISSION_TIME = 300; // 5 minutes
+export const TOTAL_MISSION_TIME = 300; // 5 minutes default
+export const MIN_MISSION_DURATION = 60; // 1 minute
+export const MAX_MISSION_DURATION = 1800; // 30 minutes
+export const MISSION_DURATION_PRESETS = [120, 180, 300, 480, 600] as const;
 export const WATER_SURFACE_Y = 0.0;
 export const SEABED_Y = -0.34;
 export const WAVE_START_Z = -2400;
@@ -150,6 +153,8 @@ export interface WeldMinigameState {
 
 export interface HudState {
   phase: MissionPhase;
+  paused: boolean;
+  missionDuration: number;
   timeRemaining: number;
   earthYearsLost: number;
   waveDistance: number;
@@ -195,6 +200,9 @@ export interface HudState {
 export interface DebugBridgeAPI {
   startGame: () => void;
   resetGame: () => void;
+  setPaused: (paused: boolean) => void;
+  togglePause: () => void;
+  setMissionDuration: (seconds: number) => void;
   setTimeRemaining: (seconds: number) => void;
   setCameraOverride: (pos: [number, number, number], lookAt: [number, number, number]) => void;
   clearCameraOverride: () => void;
@@ -232,6 +240,8 @@ export interface DebugBridgeAPI {
   getPlayerPos: () => { x: number; y: number; z: number; yaw: number };
   getMetrics: () => {
     phase: MissionPhase;
+    paused: boolean;
+    missionDuration: number;
     fps: number;
     frameTimeMs: number;
     drawCalls: number;
@@ -241,6 +251,7 @@ export interface DebugBridgeAPI {
     timeRemaining: number;
     earthYearsLost: number;
     waveDistance: number;
+    eclipseFactor: number;
     playerX: number;
     playerZ: number;
     playerY: number;

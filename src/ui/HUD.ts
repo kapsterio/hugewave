@@ -1,16 +1,35 @@
-import { HudState, PART_DEFINITIONS, QualityTier } from '../types';
+import {
+  HudState,
+  MAX_MISSION_DURATION,
+  MIN_MISSION_DURATION,
+  MISSION_DURATION_PRESETS,
+  PART_DEFINITIONS,
+  QualityTier,
+  TOTAL_MISSION_TIME,
+} from '../types';
 
 export interface HUDCallbacks {
   onStart: () => void;
   onRetry: () => void;
+  onReturnTitle: () => void;
+  onTogglePause: () => void;
+  onSetDuration: (seconds: number) => void;
   onToggleQuality: (q: QualityTier) => void;
   onToggleMute: () => void;
+}
+
+function formatDurationClock(seconds: number): string {
+  const clamped = Math.max(0, Math.round(seconds));
+  const m = Math.floor(clamped / 60);
+  const s = clamped % 60;
+  return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
 }
 
 export class HUD {
   private readonly root: HTMLElement;
   private titleEl: HTMLElement;
   private playingEl: HTMLElement;
+  private pauseEl: HTMLElement;
   private endEl: HTMLElement;
   private timerValEl!: HTMLElement;
   private timerCardEl!: HTMLElement;
@@ -40,12 +59,18 @@ export class HUD {
   private subtitleEl!: HTMLElement;
   private telemetryEl!: HTMLElement;
   private muteBtnEl!: HTMLElement;
+  private pauseBtnEl!: HTMLElement;
+  private pauseMetaEl!: HTMLElement;
   private carriedPillEl!: HTMLElement;
   private endTitleEl!: HTMLElement;
   private endSubEl!: HTMLElement;
   private endStatsEl!: HTMLElement;
   private warnVignetteEl!: HTMLElement;
+  private durationReadouts: HTMLElement[] = [];
+  private durationSliders: HTMLInputElement[] = [];
+  private durationPresetBtns: HTMLButtonElement[] = [];
   private lastQuality: QualityTier = 'ultra';
+  private lastDuration = -1;
   private lastPhase = '';
 
   constructor(root: HTMLElement, private readonly cb: HUDCallbacks) {
@@ -55,6 +80,7 @@ export class HUD {
 
     this.titleEl = this.root.querySelector('#mp-title')!;
     this.playingEl = this.root.querySelector('#mp-playing')!;
+    this.pauseEl = this.root.querySelector('#mp-pause')!;
     this.endEl = this.root.querySelector('#mp-end')!;
     this.timerValEl = this.root.querySelector('#mp-timer-val')!;
     this.timerCardEl = this.root.querySelector('#mp-timer-card')!;
@@ -84,15 +110,24 @@ export class HUD {
     this.subtitleEl = this.root.querySelector('#mp-subtitle')!;
     this.telemetryEl = this.root.querySelector('#mp-telemetry')!;
     this.muteBtnEl = this.root.querySelector('#mp-mute-btn')!;
+    this.pauseBtnEl = this.root.querySelector('#mp-pause-btn')!;
+    this.pauseMetaEl = this.root.querySelector('#mp-pause-meta')!;
     this.carriedPillEl = this.root.querySelector('#mp-carried-pill')!;
     this.endTitleEl = this.root.querySelector('#mp-end-title')!;
     this.endSubEl = this.root.querySelector('#mp-end-sub')!;
     this.endStatsEl = this.root.querySelector('#mp-end-stats')!;
     this.warnVignetteEl = this.root.querySelector('#mp-warn-vignette')!;
+    this.durationReadouts = Array.from(this.root.querySelectorAll<HTMLElement>('.mp-dur-readout'));
+    this.durationSliders = Array.from(this.root.querySelectorAll<HTMLInputElement>('.mp-dur-slider'));
+    this.durationPresetBtns = Array.from(this.root.querySelectorAll<HTMLButtonElement>('.mp-dur-btn'));
 
     this.root.querySelector('#mp-start-btn')!.addEventListener('click', () => this.cb.onStart());
     this.root.querySelector('#mp-retry-btn')!.addEventListener('click', () => this.cb.onRetry());
+    this.root.querySelector('#mp-resume-btn')!.addEventListener('click', () => this.cb.onTogglePause());
+    this.root.querySelector('#mp-pause-restart-btn')!.addEventListener('click', () => this.cb.onRetry());
+    this.root.querySelector('#mp-pause-title-btn')!.addEventListener('click', () => this.cb.onReturnTitle());
     this.muteBtnEl.addEventListener('click', () => this.cb.onToggleMute());
+    this.pauseBtnEl.addEventListener('click', () => this.cb.onTogglePause());
 
     this.root.querySelectorAll<HTMLButtonElement>('.mp-q-btn').forEach((btn) => {
       btn.addEventListener('click', () => {
@@ -100,10 +135,41 @@ export class HUD {
         this.cb.onToggleQuality(q);
       });
     });
+
+    for (const btn of this.durationPresetBtns) {
+      btn.addEventListener('click', () => {
+        const sec = Number(btn.dataset.dur);
+        if (Number.isFinite(sec)) this.cb.onSetDuration(sec);
+      });
+    }
+    for (const slider of this.durationSliders) {
+      slider.addEventListener('input', () => {
+        const sec = Number(slider.value);
+        if (Number.isFinite(sec)) this.cb.onSetDuration(sec);
+      });
+    }
   }
 
   public setVisible(v: boolean): void {
     this.root.style.display = v ? 'block' : 'none';
+  }
+
+  private buildDurationControlMarkup(): string {
+    const presetBtns = MISSION_DURATION_PRESETS.map(
+      (sec) => `<button class="mp-dur-btn${sec === TOTAL_MISSION_TIME ? ' active' : ''}" data-dur="${sec}">${Math.round(sec / 60)}M</button>`
+    ).join('');
+    return `
+      <div class="mp-dur-panel">
+        <div class="mp-dur-hdr">
+          <span class="mp-dur-label">MISSION DURATION</span>
+          <span class="mp-dur-readout">${formatDurationClock(TOTAL_MISSION_TIME)}</span>
+        </div>
+        <div class="mp-dur-row">
+          <div class="mp-dur-presets">${presetBtns}</div>
+          <input class="mp-dur-slider" type="range" min="${MIN_MISSION_DURATION}" max="${MAX_MISSION_DURATION}" step="30" value="${TOTAL_MISSION_TIME}" aria-label="Mission duration in seconds" />
+        </div>
+      </div>
+    `;
   }
 
   private buildMarkup(): string {
@@ -116,6 +182,7 @@ export class HUD {
         <span class="mp-sys-state">OFFLINE</span>
       </div>`
     ).join('');
+    const durationMarkup = this.buildDurationControlMarkup();
 
     return `
       <div id="mp-warn-vignette"></div>
@@ -139,6 +206,7 @@ export class HUD {
               <button class="mp-q-btn active" data-q="ultra">ULTRA</button>
             </div>
           </div>
+          ${durationMarkup}
           <div class="mp-controls-strip">
             <span><b>WASD</b> WADE</span>
             <span><b>SHIFT</b> SURGE / RCS DASH</span>
@@ -147,6 +215,7 @@ export class HUD {
             <span><b>E</b> CUT / PICKUP / WELD</span>
             <span><b>Q</b> TOSS MODULE</span>
             <span><b>V</b> 1P / 3P</span>
+            <span><b>P / ESC</b> PAUSE</span>
             <span><b>M</b> AUDIO</span>
           </div>
         </div>
@@ -179,6 +248,7 @@ export class HUD {
 
         <!-- Top-Left Controls Utility -->
         <div class="mp-util-row">
+          <button id="mp-pause-btn" class="mp-pill-btn">[P] PAUSE</button>
           <button id="mp-mute-btn" class="mp-pill-btn">AUDIO ON</button>
           <div id="mp-sonar-pill" class="mp-tact-pill ready">[F] SONAR READY</div>
           <div id="mp-brace-pill" class="mp-tact-pill">[SPACE] MAG-LOCK</div>
@@ -245,6 +315,21 @@ export class HUD {
 
         <!-- Optional Telemetry -->
         <div id="mp-telemetry" class="mp-telemetry" style="display:none;"></div>
+      </section>
+
+      <!-- PAUSE OVERLAY -->
+      <section id="mp-pause" class="mp-screen mp-pause-overlay" style="display:none;">
+        <div class="mp-pause-box">
+          <div class="mp-eyebrow">MISSION SUSPENDED</div>
+          <h2 class="mp-pause-title">PAUSED</h2>
+          <div id="mp-pause-meta" class="mp-pause-meta">REMAINING 05:00.00  //  SYSTEMS 0/5</div>
+          ${durationMarkup}
+          <div class="mp-pause-actions">
+            <button id="mp-resume-btn" class="mp-btn-primary">RESUME</button>
+            <button id="mp-pause-restart-btn" class="mp-btn-secondary">RESTART</button>
+            <button id="mp-pause-title-btn" class="mp-btn-secondary">TITLE</button>
+          </div>
+        </div>
       </section>
 
       <!-- END SCREEN (ESCAPED / WIPED OUT) -->
@@ -551,6 +636,74 @@ export class HUD {
         border: 1px solid rgba(255,255,255,0.14);
       }
 
+      /* DURATION CONTROL */
+      .mp-dur-panel {
+        margin-top: 16px; padding: 12px 14px; max-width: 470px;
+        background: rgba(12, 21, 29, 0.64); backdrop-filter: blur(8px);
+        border: 1px solid rgba(215, 230, 240, 0.24);
+        pointer-events: auto;
+      }
+      .mp-dur-hdr {
+        display: flex; justify-content: space-between; align-items: baseline;
+        font-family: 'SF Mono', 'Menlo', monospace; font-size: 10px; letter-spacing: 0.2em;
+        margin-bottom: 9px;
+      }
+      .mp-dur-label { color: rgba(196, 214, 228, 0.80); }
+      .mp-dur-readout { color: #ffd180; font-size: 13px; font-weight: 600; letter-spacing: 0.12em; font-variant-numeric: tabular-nums; }
+      .mp-dur-row {
+        display: flex; align-items: center; gap: 12px; flex-wrap: wrap;
+      }
+      .mp-dur-presets {
+        display: inline-flex; border: 1px solid rgba(255,255,255,0.24);
+        background: rgba(8, 15, 22, 0.56);
+      }
+      .mp-dur-btn {
+        border: none; background: transparent; color: rgba(215, 228, 238, 0.76);
+        font-family: 'SF Mono', 'Menlo', monospace; font-size: 10px; letter-spacing: 0.14em;
+        padding: 7px 10px; cursor: pointer; transition: all 0.15s ease;
+      }
+      .mp-dur-btn:hover { color: #fff; background: rgba(255,255,255,0.08); }
+      .mp-dur-btn.active { background: rgba(242, 248, 252, 0.92); color: #0c161e; font-weight: 700; }
+      .mp-dur-slider {
+        flex: 1; min-width: 140px; accent-color: #ffd180; cursor: pointer;
+      }
+
+      /* PAUSE OVERLAY */
+      .mp-pause-overlay {
+        display: flex; align-items: center; justify-content: center;
+        background: rgba(8, 14, 20, 0.52); backdrop-filter: blur(4px);
+        pointer-events: auto; z-index: 20;
+      }
+      .mp-pause-box {
+        text-align: center; padding: 36px 46px; min-width: min(460px, 90vw);
+        background: rgba(11, 20, 28, 0.88);
+        border: 1px solid rgba(220, 236, 248, 0.30);
+      }
+      .mp-pause-title {
+        font-size: 34px; font-weight: 300; letter-spacing: 0.28em; margin: 10px 0 8px;
+        color: #f4f8fb;
+      }
+      .mp-pause-meta {
+        font-family: 'SF Mono', 'Menlo', monospace; font-size: 11px; letter-spacing: 0.16em;
+        color: rgba(206, 224, 236, 0.82); margin-bottom: 16px; font-variant-numeric: tabular-nums;
+      }
+      .mp-pause-box .mp-dur-panel {
+        margin: 0 auto 22px; text-align: left;
+      }
+      .mp-pause-actions {
+        display: flex; justify-content: center; flex-wrap: wrap; gap: 12px;
+      }
+      .mp-btn-secondary {
+        border: 1px solid rgba(215, 230, 240, 0.34);
+        background: rgba(15, 25, 34, 0.52);
+        color: #dce6ee; font-family: 'SF Mono', 'Menlo', monospace;
+        font-size: 11px; letter-spacing: 0.22em; padding: 13px 20px;
+        cursor: pointer; transition: all 0.2s ease;
+      }
+      .mp-btn-secondary:hover {
+        background: rgba(220, 236, 248, 0.16); color: #fff; border-color: rgba(255,255,255,0.68);
+      }
+
       /* END SCREEN */
       .mp-end-overlay {
         display: flex; align-items: center; justify-content: center;
@@ -578,6 +731,32 @@ export class HUD {
   }
 
   public update(s: HudState): void {
+    if (s.missionDuration !== this.lastDuration) {
+      this.lastDuration = s.missionDuration;
+      const label = formatDurationClock(s.missionDuration);
+      for (const el of this.durationReadouts) el.textContent = label;
+      for (const slider of this.durationSliders) {
+        if (Number(slider.value) !== Math.round(s.missionDuration)) {
+          slider.value = String(Math.round(s.missionDuration));
+        }
+      }
+      for (const btn of this.durationPresetBtns) {
+        btn.classList.toggle('active', Number(btn.dataset.dur) === Math.round(s.missionDuration));
+      }
+    }
+
+    const showPause = s.paused && (s.phase === 'playing' || s.phase === 'launching');
+    this.pauseEl.style.display = showPause ? 'flex' : 'none';
+    this.pauseBtnEl.textContent = showPause ? '[P] RESUME' : '[P] PAUSE';
+    if (showPause) {
+      const t = Math.max(0, s.timeRemaining);
+      const mins = Math.floor(t / 60);
+      const secs = Math.floor(t % 60);
+      const cs = Math.floor((t % 1) * 100);
+      const rem = `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}.${String(cs).padStart(2, '0')}`;
+      this.pauseMetaEl.textContent = `REMAINING ${rem}  //  SYSTEMS ${s.installedCount}/5`;
+    }
+
     if (s.phase !== this.lastPhase) {
       this.lastPhase = s.phase;
       this.titleEl.style.display = s.phase === 'title' ? 'flex' : 'none';
