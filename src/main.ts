@@ -67,6 +67,7 @@ const CINEMATIC_GRADE_SHADER = {
     uTime: { value: 0 },
     uMist: { value: 0 },
     uWaveShadow: { value: 0 },
+    uEclipse: { value: 0 },
     uFirstPerson: { value: 0 },
     uVisorWetness: { value: 0.45 },
     uExertion: { value: 0 },
@@ -84,6 +85,7 @@ const CINEMATIC_GRADE_SHADER = {
     uniform float uTime;
     uniform float uMist;
     uniform float uWaveShadow;
+    uniform float uEclipse;
     uniform float uFirstPerson;
     uniform float uVisorWetness;
     uniform float uExertion;
@@ -171,41 +173,61 @@ const CINEMATIC_GRADE_SHADER = {
       col = mix(col, col * 0.80, visorRim);
       col += vec3(0.94, 0.97, 1.0) * visorGlint;
 
-      // Cool IMAX filmic shadow tint & SAFE clamped S-curve contrast (NO HDR negative overflow!)
-      col = mix(col, col * vec3(0.95, 0.99, 1.04), 0.16 + uWaveShadow * 0.18);
-      vec3 sc = clamp(col, 0.0, 1.0);
-      col = mix(col, sc * sc * (3.0 - 2.0 * sc), 0.16);
+      // Refined editorial IMAX split-tone color grade (Prussian-Cerulean shadows x Warm Champagne-Gold highlights):
+      float lum0 = dot(col, vec3(0.2126, 0.7152, 0.0722));
+      float shadowMask = 1.0 - smoothstep(0.02, 0.44, lum0);
+      float highMask = smoothstep(0.40, 0.95, lum0);
 
-      // Gentle cinematic vignette
-      float vig = 1.0 - smoothstep(0.32, 0.94, r);
-      col *= mix(0.72, 1.0, vig);
+      // Clean velvety toe lift (prevents muddy black crush without washing out contrast)
+      vec3 shadowLift = vec3(0.004, 0.011, 0.020) * (1.0 + uEclipse * 0.40);
+      col += shadowLift * shadowMask;
+      // Editorial Kodak-style split-tone: deep cool sapphire-teal shadows <-> warm champagne-gold highlights
+      vec3 shadowTone = mix(vec3(0.92, 0.98, 1.07), vec3(0.90, 0.98, 1.09), uEclipse);
+      vec3 highTone = vec3(1.055, 1.012, 0.945);
+      col *= mix(vec3(1.0), shadowTone, shadowMask * 0.56);
+      col *= mix(vec3(1.0), highTone, highMask * 0.50);
+
+      // Gentle filmic S-curve for sculptural luxury contrast (safe clamped)
+      vec3 sc = clamp(col, 0.0, 1.0);
+      col = mix(col, sc * sc * (3.0 - 2.0 * sc), 0.08);
+
+      // Subtle selective vibrance: lifts muted grays into crisp refined cinema color without clipping
+      float cMax = max(col.r, max(col.g, col.b));
+      float cMin = min(col.r, min(col.g, col.b));
+      float sat = (cMax - cMin) / max(cMax, 0.001);
+      float vibAmt = (1.0 - sat) * 0.14;
+      float lum1 = dot(col, vec3(0.2126, 0.7152, 0.0722));
+      col = mix(vec3(lum1), col, 1.0 + vibAmt);
+
+      // Clean airy vignette (preserves open frame brightness)
+      float vig = 1.0 - smoothstep(0.40, 1.02, r);
+      col *= mix(0.86, 1.0, vig);
 
       // Subtle curved inner EVA helmet gasket edge + breath condensation at bottom rim in FP mode
       if (uFirstPerson > 0.5) {
         float helmetCurve = length(vec2(centered.x * 0.88, centered.y * 1.08));
         float gasket = smoothstep(0.60, 0.78, helmetCurve);
-        col = mix(col, col * 0.28 + vec3(0.015, 0.020, 0.026), gasket * 0.76);
+        col = mix(col, col * 0.34 + vec3(0.018, 0.028, 0.040), gasket * 0.72);
         // Subtle breath fog condensation along bottom edge when sprinting/exerted
         float breathWave = 0.65 + 0.35 * sin(uTime * 1.55);
         float breathMask = (1.0 - smoothstep(0.0, 0.22, uv.y)) * (0.28 + uExertion * 0.55) * breathWave;
-        col = mix(col, vec3(0.76, 0.82, 0.86), breathMask * 0.18);
+        col = mix(col, vec3(0.82, 0.89, 0.94), breathMask * 0.16);
       }
 
-      // Subtle sea-mist lens wash when wave draws very close (overcast slate — never bright white nor pitch black!)
-      vec3 lensMistCol = mix(vec3(0.62, 0.68, 0.73), vec3(0.30, 0.38, 0.46), uWaveShadow);
-      col = mix(col, lensMistCol, uMist * (0.04 + (1.0 - vig) * 0.09));
+      // Airy glacial sea-mist lens wash when wave draws very close
+      vec3 lensMistCol = mix(vec3(0.76, 0.85, 0.92), vec3(0.58, 0.73, 0.85), uWaveShadow);
+      col = mix(col, lensMistCol, uMist * (0.03 + (1.0 - vig) * 0.07));
 
-      // Authentic multi-scale tri-channel luminance-weighted silver-halide film grain!
+      // Silky fine 65mm silver-halide film grain (clean & refined — zero muddy noise!)
       float lum = dot(col, vec3(0.2126, 0.7152, 0.0722));
-      float grainMask = clamp(1.05 - lum * 0.62, 0.28, 1.0);
+      float grainMask = clamp(0.92 - lum * 0.55, 0.22, 0.88);
       vec2 gCoord = uv * uResolution * 0.58 + fract(uTime * 13.71) * 197.3;
       float gR = (hash12(gCoord + vec2(11.3, 47.1)) + hash12(gCoord * 0.5 + 3.1) - 1.0);
       float gG = (hash12(gCoord + vec2(83.7, 19.4)) + hash12(gCoord * 0.5 + 7.9) - 1.0);
       float gB = (hash12(gCoord + vec2(29.1, 71.8)) + hash12(gCoord * 0.5 + 13.7) - 1.0);
       float mono = (gR + gG + gB) * 0.3333;
-      // Blend monochrome luminance grain with subtle film dye color variance
-      vec3 grain = mix(vec3(mono), vec3(gR, gG, gB), 0.24);
-      col += grain * (0.026 * grainMask);
+      vec3 grain = mix(vec3(mono), vec3(gR, gG, gB), 0.20);
+      col += grain * (0.011 * grainMask);
 
       gl_FragColor = vec4(max(col, vec3(0.0)), 1.0);
     }
@@ -237,12 +259,13 @@ class GameApp {
   private readonly hemiLight: THREE.HemisphereLight;
   private readonly fillLight: THREE.DirectionalLight;
   private readonly tmpFogColor = new THREE.Color();
-  private readonly sunClearColor = new THREE.Color(0xffe9cc);
-  private readonly sunEclipseColor = new THREE.Color(0xffc98f);
-  private readonly hemiSkyClear = new THREE.Color(0xc8d8e4);
-  private readonly hemiSkyDark = new THREE.Color(0x90a8bc);
-  private readonly hemiGroundClear = new THREE.Color(0x16212a);
-  private readonly hemiGroundDark = new THREE.Color(0x111c26);
+  private readonly sunClearColor = new THREE.Color(0xffe4be);
+  private readonly sunEclipseColor = new THREE.Color(0xffc984);
+  private readonly sunDiffusedColor = new THREE.Color(0xd4e6fa);
+  private readonly hemiSkyClear = new THREE.Color(0xd2e6fb);
+  private readonly hemiSkyDark = new THREE.Color(0xb6d6f4);
+  private readonly hemiGroundClear = new THREE.Color(0x1e3f58);
+  private readonly hemiGroundDark = new THREE.Color(0x1a3a52);
 
   private readonly textures;
   private readonly worldWetness: WorldWetnessUniforms = {
@@ -349,7 +372,7 @@ class GameApp {
     this.renderer.setPixelRatio(initPr);
     this.renderer.setSize(initW, initH);
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.04;
+    this.renderer.toneMappingExposure = 1.06;
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
@@ -357,7 +380,7 @@ class GameApp {
 
     this.scene = new THREE.Scene();
     this.scene.background = SKY_HORIZON_COLOR.clone();
-    this.scene.fog = new THREE.FogExp2(SKY_HORIZON_COLOR.getHex(), 0.00046);
+    this.scene.fog = new THREE.FogExp2(SKY_HORIZON_COLOR.getHex(), 0.00034);
 
     this.camera = new THREE.PerspectiveCamera(this.computeResponsiveFov(initW, initH), initW / Math.max(1, initH), 0.04, 32000);
     this.reflectionCamera = this.camera.clone();
@@ -399,11 +422,11 @@ class GameApp {
       if (hdriEnv) this.scene.environment = hdriEnv;
     });
 
-    // Dramatic overcast daylight with Gargantua as the dominant warm-champagne key light
-    this.hemiLight = new THREE.HemisphereLight(0xc8d8e4, 0x16212a, 0.68);
+    // Luminous high-altitude glacial daylight with Gargantua warm-champagne key + open sky canopy fill
+    this.hemiLight = new THREE.HemisphereLight(0xd2e6fb, 0x1e3f58, 0.98);
     this.scene.add(this.hemiLight);
 
-    this.sunLight = new THREE.DirectionalLight(0xffe9cc, 3.10);
+    this.sunLight = new THREE.DirectionalLight(0xffe4be, 3.25);
     this.sunLight.position.copy(GARGANTUA_DIR).multiplyScalar(140);
     this.sunLight.castShadow = true;
     const initShadowSize = this.quality === 'ultra' ? 2048 : 1024;
@@ -421,9 +444,9 @@ class GameApp {
     this.scene.add(this.sunLight);
     this.scene.add(this.sunLight.target);
 
-    // Subtle cool sky bounce fill so shadow side of hull/suit retains sculptural form without washing out shadows
-    this.fillLight = new THREE.DirectionalLight(0x9fb8ca, 0.34);
-    this.fillLight.position.set(-45, 28, 68);
+    // Luminous cool sky-canopy fill from the open sky opposite the wave so Ranger & EVA suit stay sculptural even during eclipse
+    this.fillLight = new THREE.DirectionalLight(0xc6e2fb, 0.68);
+    this.fillLight.position.set(-38, 36, 75);
     this.scene.add(this.fillLight);
 
     // Real-time 512x512 GPU ripple solver + Single Unified Ocean & Mega-Wave Mesh/Shader + Debris
@@ -518,9 +541,9 @@ class GameApp {
 
     this.bloomPass = new UnrealBloomPass(
       new THREE.Vector2(Math.floor(initW * 0.5), Math.floor(initH * 0.5)),
-      0.16,
-      0.26,
-      1.15
+      0.20,
+      0.34,
+      1.05
     );
     this.composer.addPass(this.bloomPass);
     this.gradePass = new ShaderPass(CINEMATIC_GRADE_SHADER);
@@ -658,6 +681,7 @@ class GameApp {
         }
       },
       onSurgeWarn: (msg) => {
+        this.audio.playSurgeWarn();
         this.subtitleText = msg;
         this.subtitleTimer = 5.5;
         this.cameraCtrl.addShake(0.22);
@@ -705,7 +729,7 @@ class GameApp {
         this.subtitleTimer = 5.5;
       },
       onIgniterQuench: () => {
-        this.audio.playModuleThrow();
+        this.audio.playQuench();
         const px = this.astronautCtrl.position.x;
         const pz = this.astronautCtrl.position.z;
         this.waterSim.addDrop(px, pz, 1.15, -0.4, 0.78);
@@ -722,7 +746,7 @@ class GameApp {
         }
         this.waterSim.addDrop(x, z, 1.4, -0.58, 0.88);
         this.waterSplashes.spawnFootSplash(x, z, 0, 1, 1.45);
-        this.audio.playFootstep(8.0);
+        this.audio.playModuleLand();
       },
     };
 
@@ -1061,6 +1085,7 @@ class GameApp {
       obj.group.position.set(fx, SEABED_Y + 0.34, fz);
       this.waterSim.addDrop(fx, fz, 1.1, -0.45, 0.72);
       this.waterSplashes.spawnFootSplash(fx, fz, 0, 1, 1.25);
+      this.audio.playModuleLand();
     }
     this.setCarriedPart(null);
   }
@@ -1335,7 +1360,7 @@ class GameApp {
     // Wave impact check!
     if (this.timeRemaining <= 0) {
       this.phase = 'wiped_out';
-      this.audio.playLaunchIgnition();
+      this.audio.playWaveWipeout();
       return { promptText: null, promptSub: null, interactKind: 'none' };
     }
 
@@ -1452,7 +1477,7 @@ class GameApp {
               this.director.cutHoldProgress = 0;
               this.astronautCtrl.isRepairing = false;
               this.setCarriedPart(best.def.id);
-              this.audio.playPerfectWeld();
+              this.audio.playClampCutComplete();
               this.subtitleText = 'CASE: Structural clamp sheared! Avionics Gyro free — bring it to Port Forward Bay.';
               this.subtitleTimer = 5.0;
             }
@@ -1660,9 +1685,8 @@ class GameApp {
     const waveShadow = this.oceanWave.shadowFactor; // exact sin^2(waveSubtendAngle) ∈ [0, 1]
     const eclipse = this.oceanWave.eclipseFactor;
     const eclipseRim = this.oceanWave.eclipseRim;
-    // Overcast daylight ambient with natural eye/camera exposure adaptation:
-    // ~0.88 at 2km eclipse, >=0.72 even when wave looms right overhead (never turns black!)
-    const ambientFactor = THREE.MathUtils.clamp((1 - waveShadow * 0.22) * (1 - eclipse * 0.10), 0.72, 1.0);
+    // High-altitude daylight ambient with natural IMAX auto-exposure adaptation (>=0.82 even during full eclipse!)
+    const ambientFactor = THREE.MathUtils.clamp((1 - waveShadow * 0.12) * (1 - eclipse * 0.06), 0.82, 1.0);
     const atmosShadow = 1.0 - ambientFactor;
     const drawDown = this.oceanWave.getDrawDownFactor();
 
@@ -1674,7 +1698,7 @@ class GameApp {
       this.cameraCtrl.yaw,
       this.debris.colliders,
       {
-        onFootstep: (wx, wz, dx, dz, spd) => {
+        onFootstep: (wx, wz, dx, dz, spd, isKick) => {
           const intensity = Math.min(1.5, 0.62 + spd * 0.14);
           this.waterSplashes.spawnFootSplash(
             wx,
@@ -1685,7 +1709,7 @@ class GameApp {
             (ix, iz, rad, str, foam) => this.waterSim.addDrop(ix, iz, rad, str, foam)
           );
           if (spd > 5.5) this.suitSurgeWetness = Math.min(1, this.suitSurgeWetness + 0.06);
-          this.audio.playFootstep(spd);
+          this.audio.playFootstep(spd, isKick);
         },
         onLegMove: (lx, lz, lvx, lvz, rx, rz, rvx, rvz, spd) => {
           const lSpd = Math.hypot(lvx, lvz);
@@ -1711,19 +1735,25 @@ class GameApp {
       !this.cameraCtrl.hasOverride()
     );
 
-    // First-principles two-light scene lighting:
-    // Source A — Gargantua Directional Key Light: directly proportional to visible accretion disk fraction (1 - eclipse)
+    // Adaptive luminous cinema lighting:
+    // Source A — Gargantua Key Light transitions gracefully from warm champagne direct sun to soft diffused crest-spill light (NEVER drops to 0!)
     const gargVis = Math.max(0, 1 - eclipse);
-    this.sunLight.intensity = 3.20 * gargVis;
-    this.sunLight.shadow.intensity = gargVis;
-    this.sunLight.color.copy(this.sunClearColor).lerp(this.sunEclipseColor, eclipseRim * 0.65);
+    this.sunLight.intensity = THREE.MathUtils.lerp(0.95, 3.25, gargVis);
+    this.sunLight.shadow.intensity = gargVis * 0.88;
+    this.sunLight.color
+      .copy(this.sunDiffusedColor)
+      .lerp(this.sunClearColor, gargVis)
+      .lerp(this.sunEclipseColor, eclipseRim * 0.72);
 
-    // Source B — Overcast Sky Hemisphere Ambient + IBL: stays bright, crisp overcast daylight even when wave looms close!
-    this.hemiLight.intensity = 0.76 * ambientFactor;
-    this.hemiLight.color.copy(this.hemiSkyClear).lerp(this.hemiSkyDark, eclipse * 0.35 + waveShadow * 0.15);
+    // Source B — Luminous Glacial Sky Canopy + Pelagic Water Bounce (lifts gently during eclipse so Ranger & astronaut stay crisp & bright!)
+    this.hemiLight.intensity = THREE.MathUtils.lerp(0.98, 1.18, eclipse) * ambientFactor;
+    this.hemiLight.color.copy(this.hemiSkyClear).lerp(this.hemiSkyDark, eclipse * 0.42 + waveShadow * 0.15);
     this.hemiLight.groundColor.copy(this.hemiGroundClear).lerp(this.hemiGroundDark, eclipse * 0.25 + waveShadow * 0.15);
-    this.fillLight.intensity = 0.38 * ambientFactor;
-    this.scene.environmentIntensity = Math.max(0.74, ambientFactor);
+    // Open-sky opposite-side fill strengthens subtly during eclipse as the bright open sky behind the player becomes primary key!
+    this.fillLight.intensity = THREE.MathUtils.lerp(0.54, 1.02, eclipse) * ambientFactor;
+    this.scene.environmentIntensity = Math.max(0.92, 1.02 * ambientFactor);
+    // Subtle IMAX iris exposure compensation when the mega-wave eclipses Gargantua (+0.11 EV)
+    this.renderer.toneMappingExposure = 1.06 + eclipse * 0.09 + waveShadow * 0.03;
     if (this.scene.fog instanceof THREE.FogExp2) {
       computeEclipsedHorizonColor(waveShadow, eclipse, this.tmpFogColor);
       this.scene.fog.color.copy(this.tmpFogColor);
@@ -1825,7 +1855,15 @@ class GameApp {
       }
       const waveDistW = this.oceanWave.getWaveDistance(this.astronautCtrl.position.z);
       const waveProxW = THREE.MathUtils.clamp(1 - waveDistW / 1600, 0, 1);
-      this.audio.update(waveProxW, this.phase === 'playing', this.astronautCtrl.isRepairing);
+      this.audio.update(waveProxW, this.phase === 'playing', this.astronautCtrl.isRepairing, {
+        playerX: this.astronautCtrl.position.x,
+        playerZ: this.astronautCtrl.position.z,
+        waveDistance: waveDistW,
+        waveShadow,
+        sheltered,
+        firstPerson: this.cameraCtrl.firstPerson,
+        debrisColliders: this.debris.colliders,
+      });
 
       this.renderer.setRenderTarget(null);
       this.renderer.clippingPlanes = [];
@@ -1918,14 +1956,23 @@ class GameApp {
     const waveDist = this.oceanWave.getWaveDistance(this.astronautCtrl.position.z);
     this.gradePass.uniforms.uTime.value = this.elapsedTime;
     this.gradePass.uniforms.uWaveShadow.value = atmosShadow;
+    this.gradePass.uniforms.uEclipse.value = eclipse;
     this.gradePass.uniforms.uMist.value = THREE.MathUtils.clamp((420 - waveDist) / 360, 0, 1);
     this.gradePass.uniforms.uFirstPerson.value = inFP ? 1.0 : 0.0;
     this.gradePass.uniforms.uVisorWetness.value = this.visorWetness;
     this.gradePass.uniforms.uExertion.value = 1.0 - this.astronautCtrl.stamina;
 
-    // Audio mix
+    // Audio mix (with real-time location-dependent acoustic space echo!)
     const waveProx = THREE.MathUtils.clamp(1 - waveDist / 1600, 0, 1);
-    this.audio.update(waveProx, this.phase === 'playing', this.astronautCtrl.isRepairing);
+    this.audio.update(waveProx, this.phase === 'playing', this.astronautCtrl.isRepairing, {
+      playerX: this.astronautCtrl.position.x,
+      playerZ: this.astronautCtrl.position.z,
+      waveDistance: waveDist,
+      waveShadow,
+      sheltered,
+      firstPerson: this.cameraCtrl.firstPerson,
+      debrisColliders: this.debris.colliders,
+    });
 
     // Render frame through post-processing composer and capture accurate scene draw stats
     this.renderer.info.autoReset = false;
@@ -2100,6 +2147,7 @@ class GameApp {
       triggerWipeout: () => {
         this.timeRemaining = 0;
         this.phase = 'wiped_out';
+        this.audio.playWaveWipeout();
         this.oceanWave.update(this.elapsedTime, 0, this.astronautCtrl.position, this.missionDuration, this.waterSim, 0, this.ranger.exhaustWorldPos);
       },
       setLaunchTime: (seconds: number) => {

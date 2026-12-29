@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { SeededRandom, clamp, smoothstep } from '../utils/noise';
-import { SKY_HORIZON_COLOR, GARGANTUA_DIR, SHARED_FOG_DENSITY } from './SkyGargantua';
+import { SKY_HORIZON_COLOR, SKY_ZENITH_COLOR, GARGANTUA_DIR, SHARED_FOG_DENSITY } from './SkyGargantua';
 import { TextureLibrary } from '../utils/textures';
 import { WaterSimulation } from './WaterSimulation';
 import {
@@ -335,12 +335,12 @@ void main() {
   vWorldPos = pos;
   vNormal = n;
   vSimUv = (pos.xz - uSimCenter) / uSimSpan + 0.5;
-  // In Pass A (planar reflection), seal the wave toe seamlessly below y=0 WITHOUT distorting vWorldPos or vNormal,
-  // so reflection blur & sub-horizon rays NEVER leak bright SkyGargantua horizon fog under the wave base!
+  // In Pass A (planar reflection), seal the entire wave toe (INCLUDING the exact weld row aGrid.y == SPLIT_WAVE_TOE!)
+  // cleanly below y=0 WITHOUT distorting vWorldPos or vNormal, so reflection blur/offset NEVER leaks bright sky!
   vec3 clipWorldPos = pos;
-  if (uClipWater > 0.5 && waveS > 0.0 && waveS < 0.08) {
-    float skirtDepth = max(24.0, length(cameraPosition - pos) * 0.045);
-    clipWorldPos.y -= (1.0 - smoothstep(0.0, 0.08, waveS)) * skirtDepth;
+  if (uClipWater > 0.5 && aGrid.y >= ${(SPLIT_WAVE_TOE - 0.0005).toFixed(4)} && waveS < 0.14) {
+    float skirtDepth = max(60.0, length(cameraPosition - pos) * 0.12);
+    clipWorldPos.y -= (1.0 - smoothstep(0.0, 0.14, waveS)) * skirtDepth;
   }
   vClipPos = projectionMatrix * viewMatrix * vec4(clipWorldPos, 1.0);
   vReflProj = uReflMatrix * vec4(pos.x, 0.0, pos.z, 1.0);
@@ -390,6 +390,7 @@ uniform sampler2D uReflectionTex;
 uniform sampler2D uRefractionTex;
 uniform sampler2D uRefractionDepthTex;
 uniform vec3 uHorizonColor;
+uniform vec3 uZenithColor;
 uniform vec3 uGargantuaDir;
 uniform float uLaunchGlow;
 uniform vec3 uLaunchPos;
@@ -505,8 +506,8 @@ void addWaveOctave(
 ) {
   float fpX = abs(dot(dPdx, dir));
   float fpY = abs(dot(dPdy, dir));
-  float dirFootprint = max(fpX, fpY * 0.72);
-  float nyq = exp(-pow(max(1e-5, dirFootprint * freq * 0.21), 1.55));
+  float dirFootprint = max(fpX, fpY * 0.78);
+  float nyq = exp(-pow(max(1e-5, dirFootprint * freq * 0.36), 1.55));
   float effSlope = freq * amp * gustMod;
   filteredVar += (1.0 - nyq) * effSlope * effSlope;
   if (nyq < 0.015) return;
@@ -660,35 +661,40 @@ vec3 evalPhysicalEnv(
   vec3 waveBaseReflCol
 ) {
   float elev = clamp(R.y, 0.0, 1.0);
-  vec3 sky = mix(horizBase * 0.96, zenithBase, pow(max(1e-5, elev), 0.48));
+  vec3 sky = mix(horizBase * 0.96, zenithBase, pow(max(1e-5, elev), 0.44));
 
   vec3 gDir = normalize(gargDir);
   float cosG = clamp(dot(R, gDir), 1e-5, 1.0);
   vec3 rHoriz = normalize(vec3(R.x, 0.0, R.z) + vec3(0.0, 0.0, 1e-5));
   vec3 gHoriz = normalize(vec3(gDir.x, 0.0, gDir.z));
   float cosAz = clamp(dot(rHoriz, gHoriz), 1e-5, 1.0);
-  float wideGlow = pow(cosG, 4.5) * 0.48 + pow(cosG, 18.0) * 0.58 + pow(cosAz, 10.0) * exp(-abs(R.y - 0.14) * 4.5) * 0.36;
-  sky += vec3(1.00, 0.93, 0.80) * wideGlow * gargVis * smoothstep(-0.04, 0.12, R.y);
+  float wideGlow = pow(cosG, 4.2) * 0.50 + pow(cosG, 16.0) * 0.60 + pow(cosAz, 6.0) * exp(-abs(R.y - 0.14) * 4.0) * 0.42;
+  // Keep warm champagne horizon glow reflected on water even when disk is occluded behind the wave
+  float warmVis = mix(0.32, 1.0, gargVis);
+  sky += vec3(1.00, 0.84, 0.60) * wideGlow * warmVis * smoothstep(-0.04, 0.12, R.y);
 
   // Physical wave-silhouette occlusion: reflected rays heading toward the wave (-Z) below crest elevation
-  // physically intersect the dark pelagic water wall instead of open horizon sky!
-  float towardWave = smoothstep(0.05, -0.30, R.z);
-  float wallHit = towardWave * (1.0 - smoothstep(localWallElev * 0.82, localWallElev * 1.08 + 0.025, R.y));
+  // intersect the deep Prussian-sapphire water wall instead of open horizon sky!
+  float towardWave = smoothstep(0.32, -0.18, R.z);
+  float wallHit = towardWave * (1.0 - smoothstep(localWallElev * 0.84, localWallElev * 1.12 + 0.03, R.y));
   vec3 reflWall = waveBaseReflCol;
-  float crestBandRefl = exp(-pow((R.y - localWallElev) / max(0.04, localWallElev * 0.22), 2.0)) * towardWave;
-  reflWall += vec3(0.18, 0.16, 0.11) * crestBandRefl * pow(cosAz, 4.0) * eclipseRim;
+  float crestBandRefl = exp(-pow((R.y - localWallElev) / max(0.04, localWallElev * 0.24), 2.0)) * towardWave;
+  reflWall += vec3(0.22, 0.16, 0.09) * crestBandRefl * pow(cosAz, 3.2) * max(eclipseRim, 0.35);
   return mix(sky, reflWall, wallHit);
 }
 
 void main() {
-  // Pass A (planar reflection): discard flat ocean strictly (vWaveS < 0.0005) so toe row seals watertightly!
-  if (uClipWater > 0.5 && vWaveS < 0.0005) discard;
+  // Pass A (planar reflection): discard flat ocean strictly BEFORE the weld row so 100% of the wave & skirt seal watertightly!
+  if (uClipWater > 0.5 && vGrid.y < ${(SPLIT_WAVE_TOE - 0.0005).toFixed(4)}) discard;
   // Never draw the hidden back-slope flap behind the crest peak in any pass
   if (vWaveS > ${(WAVE_CREST_S - 0.002).toFixed(3)}) discard;
 
   vec3 toCam = cameraPosition - vWorldPos;
   float dist = length(toCam);
   vec3 V = toCam / max(dist, 0.001);
+  // In Pass A (mirrored underwater reflection camera), flip V.y upward for shading/Fresnel so the low wave apron
+  // is shaded from above-water perspective rather than triggering inverted grazing Fresnel F=0.985 from underneath!
+  vec3 Vshade = uClipWater > 0.5 ? normalize(vec3(V.x, abs(V.y) + 0.025, V.z)) : V;
   vec2 ndc = (vClipPos.xy / vClipPos.w) * 0.5 + 0.5;
 
   float farFade = vWaveS > 0.001 ? (1.0 - smoothstep(4800.0, 15500.0, dist)) : 1.0;
@@ -721,13 +727,13 @@ void main() {
   float steep = clamp(1.0 - geomN.y, 0.0, 1.0);
   float effectiveSkyAO = mix(skyAOPixel, 1.0, smoothstep(0.08, 0.45, steep));
 
-  // Global overcast sky dome brightness (exact match to SkyGargantua.ts -> >=0.72 even close looming, NEVER black!)
-  float skyAmbient = clamp((1.0 - uWaveShadow * 0.22) * (1.0 - uEclipse * 0.10), 0.72, 1.0);
-  vec3 coolTint = vec3(1.0 - uEclipse * 0.05, 1.0 - uEclipse * 0.015, 1.0 + uEclipse * 0.03);
+  // Global luminous high-altitude sky dome brightness (exact match to SkyGargantua.ts -> >=0.82 even during eclipse!)
+  float skyAmbient = clamp((1.0 - uWaveShadow * 0.12) * (1.0 - uEclipse * 0.06), 0.82, 1.0);
+  vec3 coolTint = vec3(1.0 - uEclipse * 0.055, 1.0, 1.0 + uEclipse * 0.075);
   vec3 horizBase = uHorizonColor * skyAmbient * coolTint;
-  vec3 zenithBase = vec3(0.075, 0.105, 0.130) * skyAmbient * coolTint;
-  vec3 skyIrradCol = mix(vec3(0.72, 0.80, 0.87), vec3(0.82, 0.87, 0.90), gargVisGlobal) * skyAmbient * coolTint;
-  vec3 gargLightCol = mix(vec3(1.00, 0.90, 0.75), vec3(1.00, 0.84, 0.62), uEclipseRim * 0.65);
+  vec3 zenithBase = uZenithColor * skyAmbient * coolTint;
+  vec3 skyIrradCol = mix(vec3(0.76, 0.89, 1.02), vec3(0.88, 0.94, 0.99), gargVisGlobal) * skyAmbient * coolTint;
+  vec3 gargLightCol = mix(vec3(1.00, 0.84, 0.60), vec3(1.00, 0.76, 0.46), uEclipseRim * 0.72);
 
   // =========================================================================
   // 2. SINGLE CONTINUOUS WATER SURFACE NORMAL N (ZERO SEA/WAVE BOUNDARY!)
@@ -799,110 +805,130 @@ void main() {
 
   vec3 N = normalize(geomN + vec3(-oceanGrad.x, 0.0, -oceanGrad.y) + T * waveSlope.x + B * waveSlope.y);
   vec3 Nmicro = normalize(N + vec3(-oceanMicroGrad.x * 0.85, 0.0, -oceanMicroGrad.y * 0.85));
-  float NdotV = clamp(dot(N, V), 0.001, 0.9999);
+  float NdotV = clamp(dot(N, Vshade), 0.001, 0.9999);
+  float distToWave = max(0.0, vWorldPos.z - localWaveZ);
 
   // =========================================================================
   // 3. SINGLE PHYSICAL WATER BODY RADIANCE L_body (BEER-LAMBERT + SKY + SSS)
   // =========================================================================
-  // ONE unified pelagic water scattering albedo everywhere (eliminates sea vs. wave base brightness step!)
-  vec3 waterAlbedo = mix(vec3(0.036, 0.072, 0.088), vec3(0.048, 0.088, 0.104), waveW);
-  // Subtle micro-relief cavity darkening in wave folds & ripple troughs (converges to 1.0 when ripples fade!)
-  float rippleAO = clamp(1.0 + oceanH * 3.8, 0.70, 1.18);
-  float foldRelief = mix(1.0, mix(0.68, 1.38, macroFold * 0.36 + wallChop1 * 0.32 + wallChop2 * 0.20 + primaryChute * 0.12), waveW);
-  // Lambertian sky hemisphere + sea-to-wave multiple-scattering bounce floor (never crushes close wave to black!)
-  float hemiVis = clamp(0.42 + 0.58 * max(N.y, -0.25), 0.32, 1.0);
-  float curlDeep = smoothstep(0.32, 1.0, uCurl);
-  float concaveAO = 1.0 - smoothstep(0.16, 0.52, vFaceFrac) * (1.0 - smoothstep(0.74, 0.96, vFaceFrac)) * (0.10 + curlDeep * 0.12) * waveW;
-  // Gentle skyAO floor so close sea & wave remain clearly readable in overcast daylight
-  float softSkyAO = mix(0.74, 1.0, (effectiveSkyAO - 0.5) * 2.0);
+  // Unified deep Nordic Prussian-sapphire albedo (100% identical at sea-to-wave weld -> ZERO base albedo jump!)
+  vec3 oceanAlbedo     = vec3(0.020, 0.066, 0.106);
+  vec3 waveBaseAlbedo  = vec3(0.020, 0.066, 0.106);
+  vec3 waveMidAlbedo   = vec3(0.026, 0.095, 0.134);
+  vec3 waveUpperAlbedo = vec3(0.044, 0.146, 0.168);
+  vec3 waveAlbedo = mix(waveBaseAlbedo, waveMidAlbedo, smoothstep(0.14, 0.60, vFaceFrac));
+  waveAlbedo = mix(waveAlbedo, waveUpperAlbedo, smoothstep(0.54, 0.92, vFaceFrac) * (0.42 + 0.58 * macroFold));
+  vec3 waterAlbedo = mix(oceanAlbedo, waveAlbedo, waveW);
 
-  // Irradiance into water volume from our TWO light sources:
+  // Rich sculptural relief in churning liquid folds & ripple troughs (fades smoothly from flat sea into wave!)
+  float rippleAO = clamp(1.0 + oceanH * 3.6, 0.70, 1.18);
+  float foldRelief = mix(1.0, mix(0.56, 1.48, macroFold * 0.36 + wallChop1 * 0.32 + wallChop2 * 0.20 + primaryChute * 0.12), waveW * smoothstep(0.04, 0.24, vFaceFrac));
+  float hemiVis = clamp(0.46 + 0.54 * max(N.y, -0.25), 0.38, 1.0);
+  float curlDeep = smoothstep(0.32, 1.0, uCurl);
+  float concaveAO = 1.0 - smoothstep(0.16, 0.52, vFaceFrac) * (1.0 - smoothstep(0.74, 0.96, vFaceFrac)) * (0.12 + curlDeep * 0.14) * waveW;
+  float softSkyAO = mix(0.82, 1.0, (effectiveSkyAO - 0.5) * 2.0);
+
+  // Irradiance into water volume from our light sources + directional open-sky canopy facing the wave (+Z)
   float NdotL = max(dot(N, L_G), 0.0);
+  vec3 L_openSky = normalize(vec3(-L_G.x * 0.25, 0.72, 0.65));
+  float openSkyFace = max(dot(N, L_openSky), 0.0) * waveW;
   vec3 volIrrad = skyIrradCol * softSkyAO * hemiVis * concaveAO
-                + gargLightCol * directGargVis * NdotL * 0.55;
+                + skyIrradCol * vec3(0.82, 0.92, 1.04) * openSkyFace * (0.18 + 0.16 * uEclipse)
+                + gargLightCol * directGargVis * NdotL * 0.58;
   vec3 L_body = waterAlbedo * volIrrad * rippleAO * foldRelief;
 
-  // Backlit Beer-Lambert + Henyey-Greenstein Subsurface Scattering through thin wave crest & chop crests:
+  // Backlit Beer-Lambert + Henyey-Greenstein Subsurface Scattering through thin upper crest & chop crests:
   vec3 viewHoriz = normalize(vec3(-V.x, 0.0, -V.z) + vec3(0.0, 0.0, 1e-5));
   vec3 gargHoriz = normalize(vec3(L_G.x, 0.0, L_G.z));
-  float gargAlign = pow(clamp(dot(viewHoriz, gargHoriz), 1e-5, 1.0), 2.5);
-  float gargCoronaAlign = pow(clamp(dot(viewHoriz, gargHoriz), 1e-5, 1.0), 16.0);
+  float gargAlign = pow(clamp(dot(viewHoriz, gargHoriz), 1e-5, 1.0), 2.2);
+  float gargCoronaAlign = pow(clamp(dot(viewHoriz, gargHoriz), 1e-5, 1.0), 14.0);
 
-  // Small ocean chop crest SSS (close to camera, vanishes in wave shadow)
+  // Small ocean chop crest SSS (close to camera)
   float chopSSS = pow(clamp(dot(V, -L_G + N * 0.45), 1e-5, 1.0), 3.0) * oceanCrestMask * (1.0 - smoothstep(8.0, 85.0, dist));
-  L_body += vec3(0.014, 0.026, 0.030) * chopSSS * directGargVis;
+  L_body += vec3(0.018, 0.048, 0.058) * chopSSS * mix(0.30, 1.0, directGargVis);
 
-  // Giant wave thin-crest backlit SSS: Gargantua is BEHIND the wave (-Z) shining through thin upper water!
+  // Giant wave thin-crest backlit SSS: strictly concentrated in the thin upper 35% so the massive body stays deep sapphire!
   if (waveW > 0.01) {
-    float thinness = smoothstep(0.54, 0.95, vFaceFrac) * (1.0 - smoothstep(0.955, 1.0, vFaceFrac));
-    // Seawater Beer-Lambert spectral transmission (absorbs red, transmits emerald-jade-cyan)
-    vec3 jadeTrans = mix(vec3(0.028, 0.135, 0.142), vec3(0.115, 0.225, 0.180), gargAlign * (0.45 + 0.55 * uEclipseRim));
-    float forwardPhase = hgPhase(dot(-V, L_G), 0.55);
-    // Peaks vividly when Gargantua grazes right behind the crest (uEclipseRim), gentle cool sky translucency otherwise
-    float sssGarg = (0.35 * gargVisGlobal + 1.15 * uEclipseRim) * (0.45 + 0.95 * gargAlign) * clamp(forwardPhase * 1.4, 0.35, 1.8);
-    float sssSky  = 0.22 * skyAmbient;
-    L_body += jadeTrans * thinness * (0.35 + wallChop1 * 0.35 + primaryChute * 0.30) * (sssGarg + sssSky) * waveW;
+    float thinness = smoothstep(0.56, 0.94, vFaceFrac) * (1.0 - smoothstep(0.955, 1.0, vFaceFrac));
+    float eclipseBacklit = max(uEclipseRim, uEclipse * 0.65);
+    // Deep jewel emerald-jade spectral transmission (rich & luminous, never pale pastel!)
+    vec3 jadeTrans = mix(vec3(0.022, 0.138, 0.155), vec3(0.095, 0.235, 0.205), gargAlign * (0.45 + 0.55 * eclipseBacklit));
+    float forwardPhase = hgPhase(dot(-V, L_G), 0.52);
+    float sssGarg = (0.36 * gargVisGlobal + 0.42 * uEclipse + 1.08 * uEclipseRim) * (0.46 + 0.85 * gargAlign) * clamp(forwardPhase * 1.35, 0.40, 1.75);
+    float sssSky  = 0.18 * skyAmbient;
+    L_body += jadeTrans * thinness * (0.36 + wallChop1 * 0.34 + primaryChute * 0.30) * (sssGarg + sssSky) * waveW;
 
-    // Backlit diffraction/corona rim right along the breaking thin lip when Gargantua is half-occluded
+    // Luminous warm golden-champagne backlit diffraction rim crowning the breaking lip!
     float lipRim = smoothstep(0.84, 0.985, vFaceFrac) * (1.0 - smoothstep(0.988, 1.0, vFaceFrac));
-    L_body += gargLightCol * lipRim * (0.28 * gargAlign + 0.95 * gargCoronaAlign) * uEclipseRim * 1.10 * waveW;
+    float rimIntensity = max(uEclipseRim * 1.30, uEclipse * 0.58);
+    L_body += gargLightCol * lipRim * (0.36 * gargAlign + 1.00 * gargCoronaAlign) * rimIntensity * waveW;
   }
 
-  // Shallow-water real-time seabed refraction near the camera (strictly fades out smoothly as depth/slope grows)
+  // Shallow-water real-time seabed refraction STRICTLY near the camera (< 85m) so horizon depth precision
+  // NEVER collapses to thickness=0 and leaks bright sky along the distant wave base!
   float rawThickness = 0.0;
   float thickness = 0.0;
   float contactMask = 1.0;
-  if (vWaveS < 0.02 && uClipWater < 0.5) {
+  if (vWaveS < 0.02 && uClipWater < 0.5 && dist < 85.0) {
     float rawBgDepth = texture2D(uRefractionDepthTex, clamp(ndc, 0.002, 0.998)).r;
-    float bgLin = linearizeDepth(rawBgDepth);
-    float waterLin = linearizeDepth(gl_FragCoord.z);
-    rawThickness = max(0.0, bgLin - waterLin);
-    contactMask = smoothstep(0.015, 0.22, rawThickness);
-    vec2 refrOffset = N.xz * clamp(rawThickness * 0.058, 0.0, 0.022) * contactMask / max(1.0, dist * 0.05);
-    vec2 refrUv = clamp(ndc + refrOffset, 0.002, 0.998);
-    float refrBgLin = linearizeDepth(texture2D(uRefractionDepthTex, refrUv).r);
-    if (refrBgLin < waterLin + 0.005) {
-      refrUv = clamp(ndc, 0.002, 0.998);
-      refrBgLin = bgLin;
+    if (rawBgDepth < 0.9995) {
+      float bgLin = linearizeDepth(rawBgDepth);
+      float waterLin = linearizeDepth(gl_FragCoord.z);
+      rawThickness = max(0.0, bgLin - waterLin);
+      contactMask = smoothstep(0.015, 0.22, rawThickness);
+      vec2 refrOffset = N.xz * clamp(rawThickness * 0.058, 0.0, 0.022) * contactMask / max(1.0, dist * 0.05);
+      vec2 refrUv = clamp(ndc + refrOffset, 0.002, 0.998);
+      float refrBgDepth = texture2D(uRefractionDepthTex, refrUv).r;
+      float refrBgLin = linearizeDepth(refrBgDepth);
+      if (refrBgDepth >= 0.9995 || refrBgLin < waterLin + 0.005) {
+        refrUv = clamp(ndc, 0.002, 0.998);
+        refrBgLin = bgLin;
+      }
+      thickness = max(0.0, refrBgLin - waterLin);
+      vec3 refrCol = texture2D(uRefractionTex, refrUv).rgb;
+
+      float cFade = (1.0 - smoothstep(8.0, 38.0, dist)) * smoothstep(0.02, 0.20, thickness) * (1.0 - smoothstep(0.95, 2.6, thickness));
+      float caustA = uGnoise(vWorldPos.xz * 2.15 + N.xz * 1.15 + vec2(uTime * 0.34, -uTime * 0.24));
+      float caustB = uGnoise(vWorldPos.xz * 3.85 - N.xz * 0.90 - vec2(uTime * 0.28, uTime * 0.36));
+      float caustics = pow(clamp(1.0 - abs(caustA + caustB) * 1.10, 1e-5, 1.0), 5.4);
+      refrCol += vec3(0.032, 0.042, 0.048) * caustics * cFade * directGargVis;
+
+      float refrDistFade = 1.0 - smoothstep(26.0, 80.0, dist);
+      vec3 transmittance = exp(-thickness * vec3(2.15, 1.60, 1.38));
+      L_body = mix(L_body, refrCol * rippleAO, transmittance * refrDistFade * (1.0 - waveW));
     }
-    thickness = max(0.0, refrBgLin - waterLin);
-    vec3 refrCol = texture2D(uRefractionTex, refrUv).rgb;
-
-    float cFade = (1.0 - smoothstep(8.0, 38.0, dist)) * smoothstep(0.02, 0.20, thickness) * (1.0 - smoothstep(0.95, 2.6, thickness));
-    float caustA = uGnoise(vWorldPos.xz * 2.15 + N.xz * 1.15 + vec2(uTime * 0.34, -uTime * 0.24));
-    float caustB = uGnoise(vWorldPos.xz * 3.85 - N.xz * 0.90 - vec2(uTime * 0.28, uTime * 0.36));
-    float caustics = pow(clamp(1.0 - abs(caustA + caustB) * 1.10, 1e-5, 1.0), 5.4);
-    refrCol += vec3(0.032, 0.042, 0.048) * caustics * cFade * directGargVis;
-
-    vec3 transmittance = exp(-thickness * vec3(2.15, 1.60, 1.38));
-    L_body = mix(L_body, refrCol * rippleAO, transmittance * (1.0 - waveW));
   }
 
   // =========================================================================
   // 4. SINGLE PHYSICAL REFLECTION L_refl + SCHLICK FRESNEL (H2O F0 = 0.020)
   // =========================================================================
-  vec3 R = reflect(-V, N);
+  vec3 R = reflect(-Vshade, N);
   if (R.y < 0.012) {
     R.y = abs(R.y) * 0.35 + 0.018;
     R = normalize(R);
   }
-  // Exact fogged wave-wall radiance estimate matching Section 7 fog formula identically!
-  float waveTotalDist = max(dist, abs(cameraPosition.z - localWaveZ));
-  float waveEstFog = 1.0 - exp(-pow(max(1e-5, waveTotalDist * uFogDensity * 0.42), 1.32));
-  vec3 waveWallRaw = vec3(0.048, 0.088, 0.104) * skyIrradCol * 0.55;
-  vec3 waveWallReflEstimate = mix(waveWallRaw, horizBase * 0.88, clamp(waveEstFog, 0.0, 0.92));
-  vec3 envRefl = evalPhysicalEnv(R, horizBase, zenithBase, L_G, gargVisPixel, uEclipseRim, localWallElev, waveWallReflEstimate);
+  // Exact UN-FOGGED lower wave-wall radiance matching L_body at the wave base (Section 7 applies single-scattering
+  // aerial perspective ONCE -> mathematically eliminates double-fog bright bands at EVERY distance!)
+  vec3 waveWallBaseRefl = waveBaseAlbedo * skyIrradCol * softSkyAO * 0.86;
+  vec3 envRefl = evalPhysicalEnv(R, horizBase, zenithBase, L_G, gargVisPixel, uEclipseRim, localWallElev, waveWallBaseRefl);
 
   vec3 L_refl = envRefl;
   float planarWeightUsed = 0.0;
-  float horizPlanarW = smoothstep(0.56, 0.95, geomN.y);
+  // Use planar reflection ONLY on the flat ocean plane (smoothly handing off to envRefl right across the toe
+  // so rising wave pixels NEVER sample mis-projected y=0 coordinates from uReflectionTex!)
+  float horizPlanarW = smoothstep(0.56, 0.95, geomN.y) * (1.0 - smoothstep(0.0, 0.035, vWaveS));
   if (uClipWater < 0.5 && uHasReflTex > 0.5 && horizPlanarW > 0.005) {
     vec2 baseReflUv = vReflProj.xy / max(vReflProj.w, 0.0001);
     float nearContactAtten = mix(mix(0.22, 1.0, contactMask), 1.0, smoothstep(12.0, 32.0, dist));
-    float distChop = mix(1.0, 0.90, smoothstep(25.0, 260.0, dist));
-    vec2 reflOffset = vec2(-oceanGrad.x * 0.042, -oceanGrad.y * 0.115) * nearContactAtten * distChop * horizPlanarW;
+    float distChop = mix(1.0, 0.88, smoothstep(25.0, 260.0, dist));
+    // Smoothly tighten vertical reflection offset & blur as the sea meets the wave base (zero sky/crest bleed across waterline!)
+    float toeReflAtten = smoothstep(0.0, 260.0, distToWave);
+    vec2 reflOffset = vec2(
+      -oceanGrad.x * 0.040 * mix(0.25, 1.0, toeReflAtten),
+      -oceanGrad.y * 0.105 * mix(0.06, 1.0, toeReflAtten)
+    ) * nearContactAtten * distChop * horizPlanarW;
     vec2 reflCenter = clamp(baseReflUv + reflOffset, 0.003, 0.997);
-    float blurY = (0.004 + subRough * 0.032 + smoothstep(28.0, 220.0, dist) * 0.016) * nearContactAtten;
+    float blurY = (0.004 + subRough * 0.028 + smoothstep(28.0, 220.0, dist) * 0.014) * nearContactAtten * mix(0.14, 1.0, toeReflAtten);
     vec3 rC = texture2D(uReflectionTex, reflCenter).rgb;
     vec3 rU = texture2D(uReflectionTex, clamp(reflCenter + vec2(0.0, blurY), 0.003, 0.997)).rgb;
     vec3 rD = texture2D(uReflectionTex, clamp(reflCenter - vec2(0.0, blurY), 0.003, 0.997)).rgb;
@@ -916,6 +942,7 @@ void main() {
     float darkObjectMask = (1.0 - smoothstep(6.0, 68.0, dist)) * smoothstep(envLum * 0.78, envLum * 0.16, planarLum) * (1.0 - inBhVoidCone * 0.85);
     float envBlend = clamp(smoothstep(0.10, 0.42, R.y) * 0.28 * (1.0 - smoothstep(40.0, 260.0, dist)) + inBhVoidCone * 0.42, 0.0, 0.45);
     envBlend *= (1.0 - darkObjectMask * 0.90);
+    envBlend *= toeReflAtten;
     vec3 horizRefl = mix(planarRefl, envRefl, envBlend);
     L_refl = mix(envRefl, horizRefl, horizPlanarW);
     planarWeightUsed = (1.0 - envBlend) * horizPlanarW;
@@ -926,6 +953,10 @@ void main() {
   // Single physical Schlick Fresnel for H2O (F0 = 0.020); preserve full grazing reflection at horizon!
   float F = clamp(0.020 + 0.980 * pow(max(1e-5, 1.0 - NdotV), 5.0), 0.020, 0.985);
   F *= mix(1.0, 0.92, subRough * 1.4 * smoothstep(0.02, 0.25, NdotV));
+  // In Pass A (reflection render), keep the sealed toe skirt strictly matched to the deep lower wave body (no bright grazing sky sheen!)
+  if (uClipWater > 0.5) {
+    F *= smoothstep(0.04, 0.20, vWaveS);
+  }
 
   // Energy-conserving water surface radiance: (1 - F) * L_body + F * L_refl
   vec3 col = mix(L_body, L_refl, F);
@@ -954,11 +985,20 @@ void main() {
   col += (gargLightCol * (specBroad + specMid * 0.80) + vec3(1.00, 0.97, 0.90) * (specMid * 0.20 + specMicro))
        * (0.25 + 0.75 * F) * specGate;
 
-  // Overcast zenith sky specular sheen ONLY on horizontal/gently-sloped ocean wavelets (oceanW)
-  vec3 Lzenith = normalize(vec3(L_G.x * 0.12, 0.96, 0.18));
-  float zSpec = min(ggxSpec(N, V, Lzenith, clamp(0.18 + subRough * 0.40, 0.16, 0.44)), 4.5) * 0.045 * oceanW;
-  float zMicro = min(ggxSpec(Nmicro, V, Lzenith, clamp(0.042 + subRough * 0.22, 0.038, 0.22)), 16.0) * 0.024 * (1.0 - smoothstep(14.0, 140.0, dist)) * oceanW;
+  // Cerulean zenith sky specular sheen on horizontal wavelets (tapers smoothly right under the towering wave shadow!)
+  vec3 Lzenith = normalize(vec3(L_G.x * 0.12, 0.94, 0.24));
+  float eclipseSheenBoost = 1.0 + uEclipse * 0.42;
+  float toeSpecFade = smoothstep(0.0, 280.0, distToWave);
+  float zSpec = min(ggxSpec(N, Vshade, Lzenith, clamp(0.18 + subRough * 0.40, 0.16, 0.44)), 4.6) * 0.058 * oceanW * eclipseSheenBoost * toeSpecFade;
+  float zMicro = min(ggxSpec(Nmicro, Vshade, Lzenith, clamp(0.042 + subRough * 0.22, 0.038, 0.22)), 18.0) * 0.030 * (1.0 - smoothstep(14.0, 150.0, dist)) * oceanW * eclipseSheenBoost * toeSpecFade;
   col += skyIrradCol * (zSpec + zMicro) * softSkyAO * (0.28 + 0.72 * F) * grazingMask * specTransmittance;
+
+  // Open-sky canopy liquid specular glints on the towering wave wall folds (keeps the wave sculptural & glistening during eclipse!)
+  if (waveW > 0.01) {
+    vec3 LwallSky = normalize(vec3(-L_G.x * 0.20, 0.78, 0.58));
+    float wSpec = min(ggxSpec(N, V, LwallSky, 0.24), 3.6) * (0.040 + wallChop2 * 0.055) * waveW;
+    col += skyIrradCol * vec3(0.88, 0.96, 1.06) * wSpec * (0.35 + 0.65 * F) * specTransmittance;
+  }
 
   // =========================================================================
   // 6. SINGLE PHYSICAL FOAM LAYER (LIT BY THE EXACT SAME TWO LIGHT SOURCES!)
@@ -1038,37 +1078,33 @@ void main() {
   }
 
   if (foamMask > 0.004) {
-    // Physical foam diffuse lighting from the exact same two light sources!
-    vec3 foamLit = vec3(0.86, 0.90, 0.92) * (
-      skyIrradCol * effectiveSkyAO * mix(0.48, 0.95, hemiVis) * mix(0.65, 1.0, localObjShadow)
-      + gargLightCol * directGargVis * (0.25 + 0.75 * NdotL) * 0.42
+    // Crisp luminous glacial sea-foam lit by sky canopy + Gargantua + backlit crest rim
+    vec3 foamLit = vec3(0.93, 0.96, 0.99) * (
+      skyIrradCol * softSkyAO * mix(0.68, 1.0, hemiVis) * mix(0.75, 1.0, localObjShadow)
+      + gargLightCol * directGargVis * (0.25 + 0.75 * NdotL) * 0.45
     );
-    // Backlit translucent glow on breaking crest foam during partial eclipse
-    foamLit += gargLightCol * 0.32 * gargAlign * crestBandMask * (0.25 * gargVisGlobal + 1.10 * uEclipseRim);
+    // Warm champagne backlit glow on breaking crest foam during both partial and full eclipse
+    foamLit += gargLightCol * 0.36 * gargAlign * crestBandMask * (0.28 * gargVisGlobal + max(1.10 * uEclipseRim, 0.42 * uEclipse));
     col = mix(col, foamLit, clamp(foamMask, 0.0, 0.86));
   }
 
   // =========================================================================
-  // 7. SINGLE-SCATTERING ATMOSPHERIC AERIAL PERSPECTIVE (EXACT OPTICAL PATH!)
+  // 7. SINGLE-SCATTERING ATMOSPHERIC AERIAL PERSPECTIVE (CLEAN, AIRY DEPTH!)
   // =========================================================================
-  // Physically constant horizontal extinction density (NO artificial 3x flank fog boost that whitens wave sides!).
-  // By mirror geometry, |C - P| + |P - W| == |C' - W| (Pass A distance!), so Pass A keeps 100% exact fog
-  // and Main Pass avoids double-fogging the planar-reflected fraction -> sea and wave flanks match seamlessly!
   float altThin = exp(-max(0.0, vWorldPos.y) / 720.0);
-  float effFogDens = uFogDensity * 0.42 * mix(0.65, 1.0, altThin);
+  float effFogDens = uFogDensity * 0.34 * mix(0.65, 1.0, altThin);
   float distFog = 1.0 - exp(-pow(max(1e-5, dist * effFogDens), 1.32));
   if (uClipWater < 0.5) {
     distFog *= (1.0 - F * planarWeightUsed);
   }
 
-  // Elevation-matched sky in-scattering: matches the actual overcast sky color behind the wave at that angle
-  // (instead of bright white horizBase), so far wave flanks never glow brighter than the sea or sky!
+  // Elevation-matched crisp azure-mist sky in-scattering (eliminates muddy gray wash!)
   float viewElev = clamp(-V.y, 0.0, 1.0);
-  vec3 skyScatterBase = mix(horizBase * 0.88, zenithBase, pow(max(1e-5, viewElev), 0.52));
-  float azimGlowFog = pow(clamp(dot(viewHoriz, gargHoriz), 1e-5, 1.0), 4.0);
-  vec3 inscatterCol = skyScatterBase + vec3(0.09, 0.075, 0.052) * azimGlowFog * gargVisPixel;
-  // Subtle backlit Mie halo right around the breaking crest along Gargantua's azimuth during partial eclipse
-  inscatterCol += vec3(0.14, 0.115, 0.08) * gargAlign * smoothstep(0.68, 0.98, vFaceFrac) * uEclipseRim * waveW;
+  vec3 skyScatterBase = mix(horizBase * 0.90, zenithBase, pow(max(1e-5, viewElev), 0.46));
+  float azimGlowFog = pow(clamp(dot(viewHoriz, gargHoriz), 1e-5, 1.0), 2.8);
+  vec3 inscatterCol = skyScatterBase + vec3(0.17, 0.112, 0.056) * azimGlowFog * mix(0.42, 1.0, gargVisPixel);
+  // Warm golden backlit Mie halo crowning the breaking crest along Gargantua's azimuth
+  inscatterCol += vec3(0.24, 0.155, 0.075) * gargAlign * smoothstep(0.66, 0.98, vFaceFrac) * max(uEclipseRim, uEclipse * 0.50) * waveW;
   col = mix(col, inscatterCol, clamp(distFog, 0.0, 1.0));
 
   gl_FragColor = vec4(clamp(col, vec3(0.0), vec3(10.0)), finalAlpha);
@@ -1178,6 +1214,7 @@ void main() {
 const MIST_FRAG = /* glsl */ `
 precision highp float;
 uniform vec3 uHorizonColor;
+uniform vec3 uZenithColor;
 uniform vec3 uGargantuaDir;
 uniform float uWaveShadow;
 uniform float uEclipse;
@@ -1203,10 +1240,10 @@ void main() {
   float gargMatch = exp(-(gargDelta * gargDelta));
   float mistShade = clamp(uWaveShadow * 0.55 + uEclipse * 0.45, 0.0, 1.0);
 
-  vec3 baseMist = mix(uHorizonColor * 0.88, uHorizonColor * vec3(0.56, 0.64, 0.72), mistShade * 0.72);
-  vec3 crestMist = mix(uHorizonColor * 0.98, uHorizonColor * vec3(0.64, 0.72, 0.80), mistShade * 0.66);
+  vec3 baseMist = mix(uHorizonColor * 0.92, uHorizonColor * vec3(0.76, 0.87, 0.98), mistShade * 0.48);
+  vec3 crestMist = mix(uHorizonColor * 1.00, uHorizonColor * vec3(0.84, 0.92, 1.00), mistShade * 0.42);
   vec3 col = mix(baseMist, crestMist, vIsCrest * 0.65 + smoothstep(0.20, 0.85, vUv.y) * 0.35);
-  col += vec3(0.44, 0.34, 0.21) * gargMatch * vIsCrest * uEclipseRim;
+  col += vec3(0.56, 0.36, 0.16) * gargMatch * vIsCrest * max(uEclipseRim, uEclipse * 0.48);
   gl_FragColor = vec4(col, alpha);
 }
 `;
@@ -1262,7 +1299,7 @@ export class UnifiedOceanWave {
     const bedGeo = new THREE.PlaneGeometry(4200, 4200, 1, 1);
     bedGeo.rotateX(-Math.PI / 2);
     const bedMat = new THREE.MeshStandardMaterial({
-      color: 0x2a353d,
+      color: 0x3c5262,
       map: textures.seabed.map,
       normalMap: textures.seabed.normalMap,
       roughnessMap: textures.seabed.roughnessMap,
@@ -1305,6 +1342,7 @@ export class UnifiedOceanWave {
         uRefractionTex: { value: null },
         uRefractionDepthTex: { value: null },
         uHorizonColor: { value: SKY_HORIZON_COLOR.clone() },
+        uZenithColor: { value: SKY_ZENITH_COLOR.clone() },
         uGargantuaDir: { value: GARGANTUA_DIR.clone() },
         uLaunchGlow: { value: 0 },
         uLaunchPos: { value: new THREE.Vector3(0, 0, 0) },

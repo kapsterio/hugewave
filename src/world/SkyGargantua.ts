@@ -2,28 +2,26 @@ import * as THREE from 'three';
 import { RGBELoader } from 'three/examples/jsm/loaders/RGBELoader.js';
 
 /** Shared atmosphere & fog constants so sky, ocean, and mega-wave fuse seamlessly with ZERO gap. */
-export const SKY_HORIZON_COLOR = new THREE.Color('#a4b2bc');
-export const SKY_ZENITH_COLOR = new THREE.Color('#2c3a46');
-export const SHARED_FOG_DENSITY = 0.00044;
+export const SKY_HORIZON_COLOR = new THREE.Color('#b4cadb');
+export const SKY_ZENITH_COLOR = new THREE.Color('#1d4b7d');
+export const SHARED_FOG_DENSITY = 0.00034;
 /** Iconic Miller's Planet elevation (~18.4°) high in the upper-right sky, well above the horizon & wave. */
 export const GARGANTUA_DIR = new THREE.Vector3(0.165, 0.315, -0.935).normalize();
 
 /**
  * First-principles horizon in-scattering color:
- *  - skyAO = 1 - 0.5 * sin^2(waveSubtendAngle) ∈ [0.5, 1.0] (exact cosine-weighted open sky fraction)
- *  - eclipse ∈ [0, 1] (only removes direct Gargantua forward-scatter; overcast sky dome stays ~82-92% bright!)
+ *  - Stays luminous, crisp sapphire-silver even during full eclipse (subtle IMAX exposure adaptation,
+ *    shifting mood toward refined deep twilight-cerulean rather than gloomy muddy gray!)
  */
 export function computeEclipsedHorizonColor(
   skyOcclusion: number,
   eclipse: number,
   target: THREE.Color
 ): THREE.Color {
-  // Real overcast daylight + human-eye/IMAX exposure adaptation:
-  // Stays bright readable overcast steel-blue (~0.88 at 2km eclipse, >=0.72 even right under the wall!)
-  const ambient = Math.max(0.72, Math.min(1.0, (1.0 - skyOcclusion * 0.22) * (1.0 - eclipse * 0.10)));
-  const coolR = ambient * (1.0 - eclipse * 0.05);
-  const coolG = ambient * (1.0 - eclipse * 0.015);
-  const coolB = ambient * (1.0 + eclipse * 0.03);
+  const ambient = Math.max(0.82, Math.min(1.0, (1.0 - skyOcclusion * 0.12) * (1.0 - eclipse * 0.06)));
+  const coolR = ambient * (1.0 - eclipse * 0.055);
+  const coolG = ambient * (1.0 + eclipse * 0.000);
+  const coolB = ambient * (1.0 + eclipse * 0.075);
   target.setRGB(
     SKY_HORIZON_COLOR.r * coolR,
     SKY_HORIZON_COLOR.g * coolG,
@@ -126,18 +124,26 @@ void main() {
   vec3 dir = normalize(vWorldDir);
   float elev = clamp(dir.y, 0.0, 1.0);
 
-  // First-principles overcast sky dome (stays legible cool overcast daylight even when wave looms close!)
-  float ambient = clamp((1.0 - uWaveShadow * 0.22) * (1.0 - uEclipse * 0.10), 0.72, 1.0);
-  vec3 coolTint = vec3(1.0 - uEclipse * 0.05, 1.0 - uEclipse * 0.015, 1.0 + uEclipse * 0.03);
+  // Crisp high-altitude Prussian-cerulean to pale glacier-mist sky dome (rich editorial color depth!)
+  float ambient = clamp((1.0 - uWaveShadow * 0.12) * (1.0 - uEclipse * 0.06), 0.82, 1.0);
+  vec3 coolTint = vec3(1.0 - uEclipse * 0.055, 1.0, 1.0 + uEclipse * 0.075);
   vec3 horizBase = uHorizonColor * ambient * coolTint;
   vec3 zenithBase = uZenithColor * ambient * coolTint;
-  vec3 col = mix(horizBase, zenithBase, pow(elev, 0.50));
+  vec3 col = mix(horizBase, zenithBase, pow(elev, 0.39));
 
-  // Subtle storm cloud thickening toward the oncoming wave (-Z)
+  // Luminous warm champagne-amber atmospheric scatter along Gargantua's horizon band (signature warm/cool cinema contrast!)
+  vec3 gFwd = normalize(uGargantuaDir);
+  vec3 dirHoriz = normalize(vec3(dir.x, 0.0, dir.z) + vec3(0.0, 0.0, 1e-5));
+  vec3 gargHoriz = normalize(vec3(gFwd.x, 0.0, gFwd.z));
+  float azimMatch = clamp(dot(dirHoriz, gargHoriz), 0.0, 1.0);
+  float horizonWarmBand = exp(-elev * 4.0) * pow(azimMatch, 1.7) * (1.0 - uEclipse * 0.16 + uEclipseRim * 0.50);
+  col += vec3(0.27, 0.165, 0.075) * horizonWarmBand;
+
+  // Very gentle atmospheric deepening toward oncoming wave (preserves luminous cerulean clarity, zero gloomy mud)
   float waveSide = (1.0 - smoothstep(-1.0, 0.4, dir.z)) * (1.0 - elev * 0.55);
-  col = mix(col, col * vec3(0.84, 0.88, 0.93), waveSide * (0.24 + uWaveShadow * 0.22));
+  col = mix(col, col * vec3(0.93, 0.96, 1.02), waveSide * (0.14 + uWaveShadow * 0.10));
 
-  // Compute volumetric storm clouds first
+  // Compute sculptural high-altitude stratocumulus & cirrus veils
   float cloudDensity = 0.0;
   float cloudLight = 0.5;
   if (dir.y > 0.005) {
@@ -150,26 +156,25 @@ void main() {
 
     vec2 sunStep = normalize(uGargantuaDir.xz) * 0.16;
     float deckLight = fbm((p1 + sunStep) * 1.12 + warp * 0.55 + drift1 * 1.3);
-    cloudLight = clamp(0.54 + (deck - deckLight) * 3.0 + (wisps - 0.5) * 0.45, 0.0, 1.0);
-    cloudDensity = smoothstep(0.28, 0.82, deck * 0.72 + wisps * 0.34);
+    cloudLight = clamp(0.54 + (deck - deckLight) * 3.3 + (wisps - 0.5) * 0.48, 0.0, 1.0);
+    cloudDensity = smoothstep(0.32, 0.84, deck * 0.72 + wisps * 0.34);
   }
 
-  // Natural storm-deck parting around Gargantua so overcast mist frames it cleanly
-  vec3 gFwd = normalize(uGargantuaDir);
+  // Natural cloud parting around Gargantua so deep cerulean sky frames the accretion disk cleanly
   float gAng = acos(clamp(dot(dir, gFwd), -1.0, 1.0));
-  float cloudClearMask = smoothstep(0.045, 0.20, gAng);
-  cloudDensity *= mix(0.18, 1.0, cloudClearMask);
+  float cloudClearMask = smoothstep(0.05, 0.25, gAng);
+  cloudDensity *= mix(0.14, 1.0, cloudClearMask);
 
-  // Layer the overcast storm cloudscape FIRST (behind Gargantua's atmospheric veil)
+  // Layer sculptural silver-lined cloudscape (velvety Nordic blue-slate bellies & warm champagne-ivory sunlit edges!)
   if (dir.y > 0.005) {
     float horizonBlend = smoothstep(0.025, 0.24, dir.y);
-    vec3 bellyDark = vec3(0.20, 0.26, 0.32) * ambient * coolTint;
-    vec3 edgeLight = vec3(0.76, 0.82, 0.86) * ambient * coolTint;
-    // Warm cloud-underside forward scatter around Gargantua (diminishes cleanly when eclipsed, glows on rim!)
-    float gargCloudRim = exp(-gAng * 5.2) * (1.0 - uEclipse * 0.65 + uEclipseRim * 0.45);
-    edgeLight += vec3(0.20, 0.16, 0.10) * gargCloudRim;
+    vec3 bellyDark = vec3(0.14, 0.25, 0.39) * ambient * coolTint;
+    vec3 edgeLight = vec3(0.84, 0.89, 0.94) * ambient * coolTint;
+    // Warm golden-apricot cloud rim around Gargantua (glows majestically over the wave crest even during eclipse!)
+    float gargCloudRim = exp(-gAng * 3.0) * (1.0 - uEclipse * 0.16 + uEclipseRim * 0.68);
+    edgeLight += vec3(0.46, 0.28, 0.12) * gargCloudRim;
     vec3 cloudCol = mix(bellyDark, edgeLight, cloudLight);
-    col = mix(col, cloudCol, cloudDensity * 0.70 * horizonBlend);
+    col = mix(col, cloudCol, cloudDensity * 0.46 * horizonBlend);
   }
 
   // Relativistic Schwarzschild Geodesic Black Hole — Gargantua (Interstellar Miller's Planet look)
@@ -189,15 +194,14 @@ void main() {
     vec2 p = vec2(tx * ct + ty * st, -tx * st + ty * ct);
 
     float rScr = length(p);
-    float atmosFade = smoothstep(0.03, 0.16, dir.y) * (1.0 - uWaveShadow * 0.28);
+    float atmosFade = smoothstep(0.03, 0.16, dir.y) * (1.0 - uWaveShadow * 0.10);
 
-    // Soft wide warm-champagne atmospheric scattering glow scaled proportionally to Gargantua
-    // Broad mist-break dims when eclipsed, while tight corona glow persists brightly during partial eclipse!
-    float wideClear = clamp(1.0 - uEclipse * 0.82, 0.12, 1.0);
-    float coronaBoost = 1.0 + uEclipseRim * 0.55;
-    float mistBreak = exp(-rScr * 6.0) * 0.11 * wideClear;
-    float halo = exp(-rScr * 14.5) * 0.32 * coronaBoost + exp(-rScr * 6.0) * 0.10 * wideClear;
-    col += (vec3(1.0, 0.99, 0.96) * mistBreak + vec3(1.0, 0.89, 0.74) * halo) * atmosFade;
+    // Luminous golden-champagne atmospheric corona (radiates majestically over the wave crest even during eclipse!)
+    float wideClear = clamp(1.0 - uEclipse * 0.38, 0.48, 1.0);
+    float coronaBoost = 1.0 + uEclipseRim * 0.75 + uEclipse * 0.32;
+    float mistBreak = exp(-rScr * 4.5) * 0.14 * wideClear;
+    float halo = exp(-rScr * 12.5) * 0.42 * coronaBoost + exp(-rScr * 3.8) * 0.20 * wideClear;
+    col += (vec3(1.0, 0.96, 0.88) * mistBreak + vec3(1.0, 0.79, 0.52) * halo) * atmosFade;
 
     // Tight elliptical bounding box so 98%+ of skybox pixels skip geodesic integration
     if (abs(p.x) < 0.16 && abs(p.y) < 0.10) {
@@ -262,25 +266,24 @@ void main() {
         }
       }
 
-      // Silky anti-aliased event horizon shadow veiled by Miller's Planet overcast atmosphere
-      // (blended slate-grey aerial perspective rather than harsh pasted-on #000000)
+      // Deep slate-navy event horizon void veiled gracefully by high-altitude atmosphere
       float shadowMask = hitHorizon ? 1.0 : smoothstep(1.535, 1.47, minR);
-      vec3 veilCol = col * vec3(0.38, 0.39, 0.41);
+      vec3 veilCol = col * vec3(0.22, 0.25, 0.31);
       col = mix(col, veilCol, shadowMask * atmosFade);
 
       // Razor-crisp Einstein photon ring hugging the shadow rim
       float dPh = (minR - 1.545) / 0.052;
-      float photonRing = exp(-dPh * dPh) * (1.0 - shadowMask * 0.82) * 1.15;
+      float photonRing = exp(-dPh * dPh) * (1.0 - shadowMask * 0.82) * 1.18;
 
-      // Pale champagne-gold outer filaments -> luminous cream-ivory core
-      vec3 champagneOuter = vec3(0.98, 0.77, 0.54);
-      vec3 champagneMid = vec3(1.00, 0.88, 0.72);
-      vec3 ivoryCore = vec3(1.00, 0.97, 0.91);
+      // Rich warm amber-champagne outer filaments -> luminous cream-ivory core
+      vec3 champagneOuter = vec3(1.00, 0.66, 0.32);
+      vec3 champagneMid = vec3(1.00, 0.84, 0.58);
+      vec3 ivoryCore = vec3(1.00, 0.96, 0.88);
 
       vec3 diskCol = mix(champagneMid, champagneOuter, clamp(diskWarm, 0.0, 1.0));
       diskCol = mix(diskCol, ivoryCore, clamp((diskAccum - 0.55) * 0.80, 0.0, 1.0));
 
-      col += (diskCol * clamp(diskAccum, 0.0, 2.6) * 0.90 + ivoryCore * photonRing * 0.68) * atmosFade;
+      col += (diskCol * clamp(diskAccum, 0.0, 2.6) * 1.12 + ivoryCore * photonRing * 0.88) * atmosFade;
     }
   }
 
@@ -288,9 +291,9 @@ void main() {
   // below horizon (dir.y < 0, only sampled by reflection blur/perturbation beneath y=0)
   // transition to deep water tone so planar reflection NEVER leaks bright sky at the wave base!
   float mistLock = 1.0 - smoothstep(-0.005, 0.075, dir.y);
-  col = mix(col, horizBase, mistLock);
+  col = mix(col, horizBase + vec3(0.16, 0.105, 0.052) * pow(azimMatch, 1.8) * (1.0 - uEclipse * 0.22), mistLock);
   float subHorizon = 1.0 - smoothstep(-0.020, 0.002, dir.y);
-  vec3 deepWaterFloor = vec3(0.016, 0.036, 0.048) * ambient * coolTint;
+  vec3 deepWaterFloor = vec3(0.015, 0.044, 0.072) * ambient * coolTint;
   col = mix(col, deepWaterFloor, subHorizon);
 
   gl_FragColor = vec4(col, 1.0);
@@ -346,7 +349,7 @@ export class SkyGargantua {
     envScene.add(envMesh);
 
     const groundGeo = new THREE.CircleGeometry(98, 24);
-    const groundMat = new THREE.MeshBasicMaterial({ color: 0x162028 });
+    const groundMat = new THREE.MeshBasicMaterial({ color: 0x1d3c52 });
     const ground = new THREE.Mesh(groundGeo, groundMat);
     ground.rotation.x = -Math.PI / 2;
     ground.position.y = -2;
