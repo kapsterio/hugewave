@@ -233,15 +233,15 @@ vec4 evalUnifiedPos(vec2 g) {
 
   float oceanSwellY = evalOceanSwellY(vec2(x, localWaveZ));
   float sinF = max(1e-5, sin(f * 1.5707963));
-  // Ultra-gradual concave hydrodynamic ramp (pow 3.6 over 720m sweep) so ocean swells fluidly into the wave!
-  float riseCurve = pow(sinF, 3.60);
-  float y = oceanSwellY * (1.0 - smoothstep(0.0, 0.14, f)) + peakH * riseCurve;
+  // Self-similar hydrodynamic concave ramp scaled proportionally to uHeight (works cleanly from 120m to 900m!)
+  float riseCurve = pow(sinF, 2.85);
+  float y = oceanSwellY * (1.0 - smoothstep(0.0, 0.12, f)) + peakH * riseCurve;
 
-  // Keep geometry 100% undistorted in planar reflection pass (sub-horizon sky already darkens to water floor!)
-  float baseSweep = f * 600.0 + pow(max(1e-5, f), 1.45) * 120.0;
+  // Horizontal sweep proportional to wave height H so even 120m waves cast real forward shadows onto the sea!
+  float baseSweep = uHeight * (f * 1.05 + pow(max(1e-5, f), 1.45) * 0.22);
   float curlT = max(0.0, (f - 0.44) / 0.56);
-  float curlForward = pow(max(1e-5, curlT), 2.05) * uCurl * 195.0;
-  float rOffset = baseSweep - curlForward + backT * 145.0;
+  float curlForward = pow(max(1e-5, curlT), 2.05) * uCurl * uHeight * 0.35;
+  float rOffset = baseSweep - curlForward + backT * (uHeight * 0.35);
 
   float lipDroop = pow(max(1e-5, (f - 0.76) / 0.24), 2.4) * uCurl * 10.0;
   y -= lipDroop;
@@ -424,7 +424,7 @@ float evalLocalWaveZFrag(float x) {
 
 float evalWaveCastShadow(vec3 worldPos) {
   float localWaveZ = evalLocalWaveZFrag(worldPos.x);
-  float rOffset = 720.0 - uCurl * 195.0;
+  float rOffset = uHeight * (1.27 - uCurl * 0.35);
   float crestZ = localWaveZ - rOffset;
   float dz = worldPos.z - crestZ;
   if (dz <= 1.0) return 1.0;
@@ -439,13 +439,13 @@ float evalWaveCastShadow(vec3 worldPos) {
   float crestY = 0.04 + uHeight * ridgeMod;
   float crestElev = atan(crestY - worldPos.y, horizDist);
   float gargElev = asin(clamp(uGargantuaDir.y, -0.999, 0.999));
-  // Soft penumbra matching Gargantua's accretion disk angular diameter
-  return smoothstep(gargElev - 0.056, gargElev + 0.044, crestElev);
+  // Soft penumbra matching Gargantua's luminous accretion disk + atmospheric scattering halo
+  return smoothstep(gargElev - 0.075, gargElev + 0.055, crestElev);
 }
 
 // Per-pixel exact cosine-weighted open sky fraction AO_sky = 1 - 0.5 * sin^2(wallElev) ∈ [0.5, 1.0]
 float evalWaveSkyAO(vec3 worldPos, float localWaveZ, out float outWallElev) {
-  float wallDist = max(18.0, worldPos.z - (localWaveZ - 260.0));
+  float wallDist = max(12.0, worldPos.z - (localWaveZ - uHeight * 0.72));
   float wallElev = atan(uHeight, wallDist);
   outWallElev = wallElev;
   float s = sin(clamp(wallElev, 0.0, 1.55));
@@ -933,26 +933,32 @@ void main() {
   // =========================================================================
   // 5. SINGLE PHYSICAL DIRECT SPECULAR (GGX — GARGANTUA + OVERCAST ZENITH)
   // =========================================================================
-  float grazingDamp = smoothstep(0.004, 0.048, NdotV);
+  // True grazing wave-crest self-masking (smoothly goes to 0.0 at horizon, NO artificial 0.35 floor!)
+  // + exact atmospheric transmittance T(dist) for direct specular (since Main Pass skips double-fogging planarRefl!)
+  float grazingMask = smoothstep(0.010, 0.095, NdotV);
+  float specAltThin = exp(-max(0.0, vWorldPos.y) / 720.0);
+  float specTransmittance = exp(-pow(max(1e-5, dist * uFogDensity * 0.42 * mix(0.65, 1.0, specAltThin)), 1.32));
+
   float rBroad = clamp(0.22 + subRough * 0.58 + waveW * 0.08, 0.18, 0.52);
   float rMid   = clamp(0.075 + subRough * 0.36 + waveW * 0.06, 0.060, 0.30);
   float rSharp = clamp(0.022 + subRough * 0.20, 0.018, 0.14);
 
-  // Direct Gargantua GGX glitter (automatically 0 when occluded by wave or when NdotL <= 0 on wave face!)
+  // Direct Gargantua GGX glitter: crisp & sparkling on sunlit near/mid sea, smoothly tapering via grazing self-masking
+  // + atmospheric extinction + wave shadow penumbra BEFORE reaching the distant wave base!
   vec3 Lcorridor = normalize(vec3(L_G.x, max(L_G.y * 0.94, 0.15), L_G.z));
-  float specGate = smoothstep(0.0, 0.08, dot(N, Lcorridor)) * directGargVis;
-  float specBroad = min(ggxSpec(N, V, Lcorridor, rBroad), 3.4) * 0.16;
-  float specMid   = min(ggxSpec(N, V, Lcorridor, rMid),   11.0) * 0.13;
+  float farSpecTaper = 1.0 - smoothstep(110.0, 560.0, dist);
+  float specGate = smoothstep(0.0, 0.08, dot(N, Lcorridor)) * directGargVis * grazingMask * specTransmittance;
+  float specBroad = min(ggxSpec(N, V, Lcorridor, rBroad), 2.4) * 0.115 * (0.18 + 0.82 * farSpecTaper);
+  float specMid   = min(ggxSpec(N, V, Lcorridor, rMid),   10.0) * 0.120 * (0.22 + 0.78 * farSpecTaper);
   float specMicro = min(ggxSpec(Nmicro, V, Lcorridor, rSharp), 32.0) * 0.105 * (1.0 - smoothstep(22.0, 210.0, dist)) * oceanW;
   col += (gargLightCol * (specBroad + specMid * 0.80) + vec3(1.00, 0.97, 0.90) * (specMid * 0.20 + specMicro))
-       * (0.25 + 0.75 * F) * specGate * mix(0.35, 1.0, grazingDamp);
+       * (0.25 + 0.75 * F) * specGate;
 
-  // Overcast zenith sky specular sheen ONLY on horizontal/gently-sloped ocean wavelets (oceanW),
-  // NEVER a fake front-facing spotlight on the vertical wave wall!
+  // Overcast zenith sky specular sheen ONLY on horizontal/gently-sloped ocean wavelets (oceanW)
   vec3 Lzenith = normalize(vec3(L_G.x * 0.12, 0.96, 0.18));
   float zSpec = min(ggxSpec(N, V, Lzenith, clamp(0.18 + subRough * 0.40, 0.16, 0.44)), 4.5) * 0.045 * oceanW;
   float zMicro = min(ggxSpec(Nmicro, V, Lzenith, clamp(0.042 + subRough * 0.22, 0.038, 0.22)), 16.0) * 0.024 * (1.0 - smoothstep(14.0, 140.0, dist)) * oceanW;
-  col += skyIrradCol * (zSpec + zMicro) * softSkyAO * (0.28 + 0.72 * F) * grazingDamp;
+  col += skyIrradCol * (zSpec + zMicro) * softSkyAO * (0.28 + 0.72 * F) * grazingMask * specTransmittance;
 
   // =========================================================================
   // 6. SINGLE PHYSICAL FOAM LAYER (LIT BY THE EXACT SAME TWO LIGHT SOURCES!)
@@ -1063,14 +1069,6 @@ void main() {
   vec3 inscatterCol = skyScatterBase + vec3(0.09, 0.075, 0.052) * azimGlowFog * gargVisPixel;
   // Subtle backlit Mie halo right around the breaking crest along Gargantua's azimuth during partial eclipse
   inscatterCol += vec3(0.14, 0.115, 0.08) * gargAlign * smoothstep(0.68, 0.98, vFaceFrac) * uEclipseRim * waveW;
-  // Subtle organic low-lying sea-spray mist hugging the concave trough where the shallow ocean sweeps up into the wall
-  // (broken by multi-scale fBm so it softens the distant waterline naturally without ever forming a straight band!)
-  float troughDistZ = abs(vWorldPos.z - localWaveZ);
-  float troughZone = exp(-troughDistZ / 160.0) * exp(-max(0.0, vWorldPos.y) / 48.0);
-  float sprayBreakup = uFbm3(vec2(vWorldPos.x * 0.0085 + uTime * 0.015, vWorldPos.z * 0.012 - uTime * 0.025));
-  float troughSpray = troughZone * smoothstep(0.28, 0.82, sprayBreakup) * smoothstep(180.0, 900.0, dist) * 0.28;
-  col = mix(col, skyScatterBase * 0.94, troughSpray);
-
   col = mix(col, inscatterCol, clamp(distFog, 0.0, 1.0));
 
   gl_FragColor = vec4(clamp(col, vec3(0.0), vec3(10.0)), finalAlpha);
@@ -1157,7 +1155,7 @@ void main() {
   vec3 center;
   float scale;
   if (isCrest > 0.5) {
-    float zCrest = uWaveZ - (720.0 - uCurl * 195.0 + cycle * 110.0);
+    float zCrest = uWaveZ - (uHeight * (1.27 - uCurl * 0.35) + cycle * 110.0);
     float peakBoost = smoothstep(0.96, 1.10, ridge);
     center = vec3(xPos, uHeight * ridge * (0.94 + spread * 0.08) + cycle * 34.0, zCrest);
     scale = 110.0 + spread * 155.0 + cycle * 50.0;
@@ -1448,7 +1446,7 @@ export class UnifiedOceanWave {
   }
 
   private computeGargantuaEclipse(observerPos: THREE.Vector3, time: number): void {
-    const rOffset = 720 - this.currentCurl * 195;
+    const rOffset = this.currentHeight * (1.27 - this.currentCurl * 0.35);
     const crestZ = this.waveZ - rOffset;
     const dz = crestZ - observerPos.z;
 
@@ -1497,8 +1495,7 @@ export class UnifiedOceanWave {
     this.currentCurl = curl;
     const dist = this.getWaveDistance(observerPos.z);
     // Exact cosine-weighted sky-hemisphere occlusion: 0.5 * sin^2(subtendElev) ∈ [0, 0.5]
-    // (0.012 when distant, 0.075 at 2km/820m, 0.30 at 500m looming, 0.50 right under the wall!)
-    const rOffset = 720 - curl * 195;
+    const rOffset = this.currentHeight * (1.27 - curl * 0.35);
     const crestDist = Math.max(15, observerPos.z - (this.waveZ - rOffset));
     const subtendElev = Math.atan2(this.currentHeight - observerPos.y, crestDist);
     const sinB = Math.sin(clamp(subtendElev, 0, 1.55));
