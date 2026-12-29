@@ -134,11 +134,15 @@ float evalLocalWaveZ(float x, float waveZ, float irregularity) {
   return waveZ + undul * irregularity * smoothstep(20.0, 280.0, abs(waveZ));
 }
 
-float gridXToWorld(float gx) {
-  // Ultra-dense around x = 0 (player/Ranger) smoothly flaring to ±28km horizon flanks
+float gridXToWorld(float gx, float approxDist) {
   float sx = gx < 0.0 ? -1.0 : 1.0;
   float ax = abs(gx);
-  return sx * (ax * 85.0 + pow(max(1e-5, ax), 2.4) * 1400.0 + pow(max(1e-5, ax), 5.0) * 26515.0);
+  // Dense around x = 0 near player/Ranger (z ≈ 0) for interactive ripples, smoothly fanning out
+  // to an even horizontal distribution on the distant ocean & mega-wave so columns never bunch at center
+  float nearX = ax * 85.0 + pow(max(1e-5, ax), 2.4) * 1400.0 + pow(max(1e-5, ax), 5.0) * 26515.0;
+  float farX  = ax * 3600.0 + ax * ax * ax * 24400.0;
+  float spread = smoothstep(25.0, 480.0, approxDist);
+  return sx * mix(nearX, farX, spread);
 }
 
 float evalOceanSwellY(vec2 xz) {
@@ -157,8 +161,18 @@ float sampleSimHVert(vec2 uv) {
 }
 
 vec4 evalUnifiedPos(vec2 g) {
-  float x = gridXToWorld(g.x);
   float gy = clamp(g.y, 0.0, 1.0);
+  float approxDist;
+  if (gy <= ${SPLIT_OCEAN_NEAR.toFixed(2)}) {
+    float tBack = 1.0 - gy / ${SPLIT_OCEAN_NEAR.toFixed(2)};
+    approxDist = 4200.0 * pow(max(0.0, tBack), 2.65);
+  } else if (gy <= ${SPLIT_WAVE_TOE.toFixed(2)}) {
+    float tFwd = (gy - ${SPLIT_OCEAN_NEAR.toFixed(2)}) / ${(SPLIT_WAVE_TOE - SPLIT_OCEAN_NEAR).toFixed(2)};
+    approxDist = abs(uWaveZ) * pow(max(0.0, tFwd), 1.85);
+  } else {
+    approxDist = abs(uWaveZ);
+  }
+  float x = gridXToWorld(g.x, approxDist);
   float localWaveZ = evalLocalWaveZ(x, uWaveZ, uIrregularity);
 
   if (gy <= ${SPLIT_WAVE_TOE.toFixed(2)}) {
@@ -219,14 +233,14 @@ vec4 evalUnifiedPos(vec2 g) {
 
   float oceanSwellY = evalOceanSwellY(vec2(x, localWaveZ));
   float sinF = max(1e-5, sin(f * 1.5707963));
-  // Broad, ultra-gradual concave hydrodynamic ramp (pow 3.15 over 580m sweep) so ocean curves fluidly into the wall!
-  float riseCurve = pow(sinF, 3.15);
+  // Ultra-gradual concave hydrodynamic ramp (pow 3.6 over 720m sweep) so ocean swells fluidly into the wave!
+  float riseCurve = pow(sinF, 3.60);
   float y = oceanSwellY * (1.0 - smoothstep(0.0, 0.14, f)) + peakH * riseCurve;
 
   // Keep geometry 100% undistorted in planar reflection pass (sub-horizon sky already darkens to water floor!)
-  float baseSweep = f * 480.0 + pow(max(1e-5, f), 1.45) * 100.0;
+  float baseSweep = f * 600.0 + pow(max(1e-5, f), 1.45) * 120.0;
   float curlT = max(0.0, (f - 0.44) / 0.56);
-  float curlForward = pow(max(1e-5, curlT), 2.05) * uCurl * 175.0;
+  float curlForward = pow(max(1e-5, curlT), 2.05) * uCurl * 195.0;
   float rOffset = baseSweep - curlForward + backT * 145.0;
 
   float lipDroop = pow(max(1e-5, (f - 0.76) / 0.24), 2.4) * uCurl * 10.0;
@@ -410,7 +424,7 @@ float evalLocalWaveZFrag(float x) {
 
 float evalWaveCastShadow(vec3 worldPos) {
   float localWaveZ = evalLocalWaveZFrag(worldPos.x);
-  float rOffset = 580.0 - uCurl * 175.0;
+  float rOffset = 720.0 - uCurl * 195.0;
   float crestZ = localWaveZ - rOffset;
   float dz = worldPos.z - crestZ;
   if (dz <= 1.0) return 1.0;
@@ -533,6 +547,7 @@ WaveSample evalMillerOcean(vec2 xz, vec2 simUv, float dist, vec2 dPdx, vec2 dPdy
   vec2 p = xz + flow + macroWarp * 0.96;
 
   float crestSum = 0.0;
+  // Mid & short shallow-water wind-chop spectrum (λ = 0.23m..6.2m)
   addWaveOctave(p, normalize(vec2( 0.22,  0.975)),  1.02, 0.040, 1.38, 0.4, 0.20, dPdx, dPdy, gustMod, ws.grad, ws.height, ws.filteredVar, crestSum);
   addWaveOctave(p, normalize(vec2(-0.42,  0.908)),  1.72, 0.035, 1.85, 2.1, 0.18, dPdx, dPdy, gustMod, ws.grad, ws.height, ws.filteredVar, crestSum);
   addWaveOctave(p, normalize(vec2( 0.54,  0.842)),  2.78, 0.031, 2.40, 4.7, 0.15, dPdx, dPdy, gustMod, ws.grad, ws.height, ws.filteredVar, crestSum);
@@ -542,6 +557,40 @@ WaveSample evalMillerOcean(vec2 xz, vec2 simUv, float dist, vec2 dPdx, vec2 dPdy
   addWaveOctave(p, normalize(vec2( 0.34,  0.940)), 13.40, 0.0112, 5.18, 0.9, 0.05, dPdx, dPdy, gustMod, ws.grad, ws.height, ws.filteredVar, crestSum);
   addWaveOctave(p, normalize(vec2(-0.74,  0.673)), 19.20, 0.0078, 6.10, 2.8, 0.03, dPdx, dPdy, gustMod, ws.grad, ws.height, ws.filteredVar, crestSum);
   addWaveOctave(p, normalize(vec2( 0.45,  0.893)), 27.50, 0.0055, 7.20, 4.1, 0.02, dPdx, dPdy, gustMod, ws.grad, ws.height, ws.filteredVar, crestSum);
+
+  // Non-periodic, domain-warped organic distant ocean swell breakup (ZERO repeating stripes or grid patterns!)
+  float farSwellEnv = smoothstep(35.0, 260.0, dist);
+  if (farSwellEnv > 0.005) {
+    vec2 farWarp = vec2(
+      uGnoise(xz * 0.014 + vec2(3.1, -uTime * 0.025)),
+      uGnoise(xz * 0.014 + vec2(-7.4, uTime * 0.020))
+    ) * 18.0;
+    vec2 wpFar = xz + farWarp;
+    mat2 rotA = mat2(0.86, 0.51, -0.51, 0.86);
+    mat2 rotB = mat2(0.74, -0.67, 0.67, 0.74);
+
+    // Layer 1: mid-far organic chop breakup (~10m-25m)
+    vec2 sA = vec2(0.16, 0.34);
+    float fpA = max(length(dPdx * sA), length(dPdy * sA) * 0.72);
+    float nyqA = exp(-pow(max(1e-5, fpA * 0.25), 1.45));
+    if (nyqA > 0.015) {
+      vec3 nA = uGnoiseGrad((rotA * wpFar) * sA + vec2(uTime * 0.14, -uTime * 0.42));
+      vec2 gA = (transpose(rotA) * (nA.yz * sA)) * (0.19 * gustMod * nyqA * farSwellEnv);
+      ws.grad += gA;
+      ws.height += nA.x * 0.022 * nyqA * farSwellEnv;
+    }
+
+    // Layer 2: broad organic wind-gust swell patches (~35m-90m)
+    vec2 sB = vec2(0.048, 0.105);
+    float fpB = max(length(dPdx * sB), length(dPdy * sB) * 0.72);
+    float nyqB = exp(-pow(max(1e-5, fpB * 0.25), 1.45));
+    if (nyqB > 0.015) {
+      vec3 nB = uGnoiseGrad((rotB * wpFar) * sB + vec2(-uTime * 0.08, -uTime * 0.22));
+      vec2 gB = (transpose(rotB) * (nB.yz * sB)) * (0.22 * gustMod * nyqB * farSwellEnv);
+      ws.grad += gB;
+      ws.height += nB.x * 0.018 * nyqB * farSwellEnv;
+    }
+  }
 
   float fpAniso1 = max(length(dPdx * vec2(1.25, 2.65)), length(dPdy * vec2(1.25, 2.65)) * 0.72);
   float nyqCap1 = exp(-pow(max(1e-5, fpAniso1 * 0.25), 1.45));
@@ -755,8 +804,8 @@ void main() {
   // =========================================================================
   // 3. SINGLE PHYSICAL WATER BODY RADIANCE L_body (BEER-LAMBERT + SKY + SSS)
   // =========================================================================
-  // Aerated ocean water scattering albedo (rich pelagic teal-slate, clearly readable even up close!)
-  vec3 waterAlbedo = mix(vec3(0.028, 0.062, 0.076), vec3(0.052, 0.096, 0.114), waveW);
+  // ONE unified pelagic water scattering albedo everywhere (eliminates sea vs. wave base brightness step!)
+  vec3 waterAlbedo = mix(vec3(0.036, 0.072, 0.088), vec3(0.048, 0.088, 0.104), waveW);
   // Subtle micro-relief cavity darkening in wave folds & ripple troughs (converges to 1.0 when ripples fade!)
   float rippleAO = clamp(1.0 + oceanH * 3.8, 0.70, 1.18);
   float foldRelief = mix(1.0, mix(0.68, 1.38, macroFold * 0.36 + wallChop1 * 0.32 + wallChop2 * 0.20 + primaryChute * 0.12), waveW);
@@ -837,11 +886,11 @@ void main() {
     R.y = abs(R.y) * 0.35 + 0.018;
     R = normalize(R);
   }
-  // Exact fogged wave-wall radiance estimate for analytic fallback (includes distance haze so distant sea NEVER turns dark!)
+  // Exact fogged wave-wall radiance estimate matching Section 7 fog formula identically!
   float waveTotalDist = max(dist, abs(cameraPosition.z - localWaveZ));
-  float waveEstFog = 1.0 - exp(-pow(max(1e-5, waveTotalDist * uFogDensity * 0.46), 1.38));
-  vec3 waveWallRaw = vec3(0.052, 0.096, 0.114) * skyIrradCol * 0.55;
-  vec3 waveWallReflEstimate = mix(waveWallRaw, horizBase, clamp(waveEstFog, 0.0, 0.92));
+  float waveEstFog = 1.0 - exp(-pow(max(1e-5, waveTotalDist * uFogDensity * 0.42), 1.32));
+  vec3 waveWallRaw = vec3(0.048, 0.088, 0.104) * skyIrradCol * 0.55;
+  vec3 waveWallReflEstimate = mix(waveWallRaw, horizBase * 0.88, clamp(waveEstFog, 0.0, 0.92));
   vec3 envRefl = evalPhysicalEnv(R, horizBase, zenithBase, L_G, gargVisPixel, uEclipseRim, localWallElev, waveWallReflEstimate);
 
   vec3 L_refl = envRefl;
@@ -898,12 +947,12 @@ void main() {
   col += (gargLightCol * (specBroad + specMid * 0.80) + vec3(1.00, 0.97, 0.90) * (specMid * 0.20 + specMicro))
        * (0.25 + 0.75 * F) * specGate * mix(0.35, 1.0, grazingDamp);
 
-  // Overcast zenith sky specular sheen (gives natural wet highlights on shadowed sea AND churning wave folds!)
-  vec3 Lzenith = normalize(vec3(L_G.x * 0.18, 0.85, 0.38));
-  float zSpec = min(ggxSpec(N, V, Lzenith, clamp(0.18 + subRough * 0.40, 0.16, 0.44)), 4.5) * 0.055;
-  float zMicro = min(ggxSpec(Nmicro, V, Lzenith, clamp(0.042 + subRough * 0.22, 0.038, 0.22)), 16.0) * 0.026 * (1.0 - smoothstep(14.0, 140.0, dist)) * oceanW;
-  float zWave = min(ggxSpec(N, V, Lzenith, 0.16), 6.0) * (0.04 + wallChop2 * 0.08) * waveW * smoothstep(0.18, 0.92, vFaceFrac);
-  col += skyIrradCol * (zSpec + zMicro + zWave) * effectiveSkyAO * (0.28 + 0.72 * F) * grazingDamp;
+  // Overcast zenith sky specular sheen ONLY on horizontal/gently-sloped ocean wavelets (oceanW),
+  // NEVER a fake front-facing spotlight on the vertical wave wall!
+  vec3 Lzenith = normalize(vec3(L_G.x * 0.12, 0.96, 0.18));
+  float zSpec = min(ggxSpec(N, V, Lzenith, clamp(0.18 + subRough * 0.40, 0.16, 0.44)), 4.5) * 0.045 * oceanW;
+  float zMicro = min(ggxSpec(Nmicro, V, Lzenith, clamp(0.042 + subRough * 0.22, 0.038, 0.22)), 16.0) * 0.024 * (1.0 - smoothstep(14.0, 140.0, dist)) * oceanW;
+  col += skyIrradCol * (zSpec + zMicro) * softSkyAO * (0.28 + 0.72 * F) * grazingDamp;
 
   // =========================================================================
   // 6. SINGLE PHYSICAL FOAM LAYER (LIT BY THE EXACT SAME TWO LIGHT SOURCES!)
@@ -1014,6 +1063,14 @@ void main() {
   vec3 inscatterCol = skyScatterBase + vec3(0.09, 0.075, 0.052) * azimGlowFog * gargVisPixel;
   // Subtle backlit Mie halo right around the breaking crest along Gargantua's azimuth during partial eclipse
   inscatterCol += vec3(0.14, 0.115, 0.08) * gargAlign * smoothstep(0.68, 0.98, vFaceFrac) * uEclipseRim * waveW;
+  // Subtle organic low-lying sea-spray mist hugging the concave trough where the shallow ocean sweeps up into the wall
+  // (broken by multi-scale fBm so it softens the distant waterline naturally without ever forming a straight band!)
+  float troughDistZ = abs(vWorldPos.z - localWaveZ);
+  float troughZone = exp(-troughDistZ / 160.0) * exp(-max(0.0, vWorldPos.y) / 48.0);
+  float sprayBreakup = uFbm3(vec2(vWorldPos.x * 0.0085 + uTime * 0.015, vWorldPos.z * 0.012 - uTime * 0.025));
+  float troughSpray = troughZone * smoothstep(0.28, 0.82, sprayBreakup) * smoothstep(180.0, 900.0, dist) * 0.28;
+  col = mix(col, skyScatterBase * 0.94, troughSpray);
+
   col = mix(col, inscatterCol, clamp(distFog, 0.0, 1.0));
 
   gl_FragColor = vec4(clamp(col, vec3(0.0), vec3(10.0)), finalAlpha);
@@ -1100,7 +1157,7 @@ void main() {
   vec3 center;
   float scale;
   if (isCrest > 0.5) {
-    float zCrest = uWaveZ - (580.0 - uCurl * 175.0 + cycle * 110.0);
+    float zCrest = uWaveZ - (720.0 - uCurl * 195.0 + cycle * 110.0);
     float peakBoost = smoothstep(0.96, 1.10, ridge);
     center = vec3(xPos, uHeight * ridge * (0.94 + spread * 0.08) + cycle * 34.0, zCrest);
     scale = 110.0 + spread * 155.0 + cycle * 50.0;
@@ -1391,7 +1448,7 @@ export class UnifiedOceanWave {
   }
 
   private computeGargantuaEclipse(observerPos: THREE.Vector3, time: number): void {
-    const rOffset = 580 - this.currentCurl * 175;
+    const rOffset = 720 - this.currentCurl * 195;
     const crestZ = this.waveZ - rOffset;
     const dz = crestZ - observerPos.z;
 
@@ -1441,7 +1498,7 @@ export class UnifiedOceanWave {
     const dist = this.getWaveDistance(observerPos.z);
     // Exact cosine-weighted sky-hemisphere occlusion: 0.5 * sin^2(subtendElev) ∈ [0, 0.5]
     // (0.012 when distant, 0.075 at 2km/820m, 0.30 at 500m looming, 0.50 right under the wall!)
-    const rOffset = 580 - curl * 175;
+    const rOffset = 720 - curl * 195;
     const crestDist = Math.max(15, observerPos.z - (this.waveZ - rOffset));
     const subtendElev = Math.atan2(this.currentHeight - observerPos.y, crestDist);
     const sinB = Math.sin(clamp(subtendElev, 0, 1.55));
