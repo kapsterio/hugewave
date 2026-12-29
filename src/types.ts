@@ -2,6 +2,10 @@ export type MissionPhase = 'title' | 'playing' | 'launching' | 'escaped' | 'wipe
 
 export type QualityTier = 'high' | 'ultra';
 
+export type InteractKind = 'none' | 'pickup' | 'cut' | 'weld' | 'launch' | 'override';
+
+export type TouchModePref = 'auto' | 'on' | 'off';
+
 export type PartId = 'igniter' | 'coolant' | 'fuel_cell' | 'avionics' | 'relay';
 
 export interface PartDefinition {
@@ -193,10 +197,15 @@ export interface HudState {
   missionRank: 'S' | 'A' | 'B' | 'C';
   promptText: string | null;
   promptSubtext: string | null;
+  interactKind: InteractKind;
   repairProgress: number; // 0..1 (0 when not repairing)
   subtitle: string | null;
   compassYaw: number;
   markers: CompassMarker[];
+  firstPerson: boolean;
+  touchMode: boolean;
+  touchModePref: TouchModePref;
+  touchSensitivity: number;
   quality: QualityTier;
   wireframe: boolean;
   muted: boolean;
@@ -243,6 +252,7 @@ export interface DebugBridgeAPI {
   setLaunchTime: (seconds: number) => void;
   setHudVisible: (visible: boolean) => void;
   setFirstPerson: (fp: boolean) => void;
+  setTouchMode: (enabled: boolean) => void;
   getGaitTelemetry: () => {
     leftFootFwd: number;
     rightFootFwd: number;

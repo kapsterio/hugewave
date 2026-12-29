@@ -15,6 +15,7 @@ import {
   PART_DEFINITIONS,
   QualityTier,
   TOTAL_MISSION_TIME,
+  TouchModePref,
   WAVE_HEIGHT_PRESETS,
 } from '../types';
 
@@ -30,6 +31,12 @@ export interface HUDCallbacks {
   onToggleQuality: (q: QualityTier) => void;
   onToggleWireframe: () => void;
   onToggleMute: () => void;
+  onTogglePerspective: () => void;
+  onSetTouchModePref: (pref: TouchModePref) => void;
+  onSetTouchSensitivity: (sens: number) => void;
+  onWeldTap: () => void;
+  onPromptPress: () => void;
+  onPromptRelease: () => void;
 }
 
 function formatDurationClock(seconds: number): string {
@@ -74,6 +81,17 @@ export class HUD {
   private telemetryEl!: HTMLElement;
   private muteBtnEl!: HTMLElement;
   private pauseBtnEl!: HTMLElement;
+  private viewBtnEl!: HTMLButtonElement;
+  private sysToggleBtnEl!: HTMLButtonElement;
+  private sysToggleCountEl!: HTMLElement;
+  private sysToggleDotsEl!: HTMLElement;
+  private systemsCardEl!: HTMLElement;
+  private touchO2FillEl!: HTMLElement;
+  private heatHintEl!: HTMLElement;
+  private weldHintEl!: HTMLElement;
+  private spoolHintEl!: HTMLElement;
+  private titleSettingsBtnEl!: HTMLButtonElement;
+  private titleSettingsWrapEl!: HTMLElement;
   private pauseMetaEl!: HTMLElement;
   private carriedPillEl!: HTMLElement;
   private endTitleEl!: HTMLElement;
@@ -91,8 +109,18 @@ export class HUD {
   private irregReadouts: HTMLElement[] = [];
   private irregSliders: HTMLInputElement[] = [];
   private wireBtns: HTMLButtonElement[] = [];
-  private lastQuality: QualityTier = 'ultra';
+  private touchPrefBtns: HTMLButtonElement[] = [];
+  private touchSensSlider!: HTMLInputElement;
+  private touchSensReadout!: HTMLElement;
+  private lastQuality: QualityTier | '' = '';
   private lastWireframe = false;
+  private lastFirstPerson: boolean | null = null;
+  private lastTouchMode: boolean | null = null;
+  private lastTouchPref: TouchModePref | '' = '';
+  private lastTouchSens = -1;
+  private sysDrawerOpen = false;
+  private titleSettingsOpen = false;
+  private promptPointerId: number | null = null;
   private lastDuration = -1;
   private lastWaveHeight = -1;
   private lastDeform = -1;
@@ -137,15 +165,26 @@ export class HUD {
     this.telemetryEl = this.root.querySelector('#mp-telemetry')!;
     this.muteBtnEl = this.root.querySelector('#mp-mute-btn')!;
     this.pauseBtnEl = this.root.querySelector('#mp-pause-btn')!;
+    this.viewBtnEl = this.root.querySelector('#mp-view-btn')!;
+    this.sysToggleBtnEl = this.root.querySelector('#mp-sys-toggle-btn')!;
+    this.sysToggleCountEl = this.root.querySelector('#mp-sys-toggle-count')!;
+    this.sysToggleDotsEl = this.root.querySelector('#mp-sys-toggle-dots')!;
+    this.systemsCardEl = this.root.querySelector('.mp-systems-card')!;
+    this.touchO2FillEl = this.root.querySelector('#mp-touch-o2-fill')!;
+    this.heatHintEl = this.root.querySelector('#mp-heat-hint')!;
+    this.weldHintEl = this.root.querySelector('#mp-weld-hint')!;
+    this.spoolHintEl = this.root.querySelector('#mp-spool-hint')!;
+    this.titleSettingsBtnEl = this.root.querySelector('#mp-title-settings-btn')!;
+    this.titleSettingsWrapEl = this.root.querySelector('#mp-title-settings-wrap')!;
     this.pauseMetaEl = this.root.querySelector('#mp-pause-meta')!;
     this.carriedPillEl = this.root.querySelector('#mp-carried-pill')!;
     this.endTitleEl = this.root.querySelector('#mp-end-title')!;
     this.endSubEl = this.root.querySelector('#mp-end-sub')!;
     this.endStatsEl = this.root.querySelector('#mp-end-stats')!;
     this.warnVignetteEl = this.root.querySelector('#mp-warn-vignette')!;
-    this.durationReadouts = Array.from(this.root.querySelectorAll<HTMLElement>('.mp-dur-readout:not(.mp-wave-readout):not(.mp-deform-readout):not(.mp-irreg-readout)'));
-    this.durationSliders = Array.from(this.root.querySelectorAll<HTMLInputElement>('.mp-dur-slider:not(.mp-wave-slider):not(.mp-deform-slider):not(.mp-irreg-slider)'));
-    this.durationPresetBtns = Array.from(this.root.querySelectorAll<HTMLButtonElement>('.mp-dur-btn:not(.mp-wave-btn)'));
+    this.durationReadouts = Array.from(this.root.querySelectorAll<HTMLElement>('.mp-dur-readout:not(.mp-wave-readout):not(.mp-deform-readout):not(.mp-irreg-readout):not(.mp-touch-sens-readout)'));
+    this.durationSliders = Array.from(this.root.querySelectorAll<HTMLInputElement>('.mp-dur-slider:not(.mp-wave-slider):not(.mp-deform-slider):not(.mp-irreg-slider):not(.mp-touch-sens-slider)'));
+    this.durationPresetBtns = Array.from(this.root.querySelectorAll<HTMLButtonElement>('.mp-dur-btn[data-dur]'));
     this.waveHeightReadouts = Array.from(this.root.querySelectorAll<HTMLElement>('.mp-wave-readout'));
     this.waveHeightSliders = Array.from(this.root.querySelectorAll<HTMLInputElement>('.mp-wave-slider'));
     this.waveHeightPresetBtns = Array.from(this.root.querySelectorAll<HTMLButtonElement>('.mp-wave-btn'));
@@ -153,6 +192,9 @@ export class HUD {
     this.deformSliders = Array.from(this.root.querySelectorAll<HTMLInputElement>('.mp-deform-slider'));
     this.irregReadouts = Array.from(this.root.querySelectorAll<HTMLElement>('.mp-irreg-readout'));
     this.irregSliders = Array.from(this.root.querySelectorAll<HTMLInputElement>('.mp-irreg-slider'));
+    this.touchPrefBtns = Array.from(this.root.querySelectorAll<HTMLButtonElement>('.mp-touch-pref-btn'));
+    this.touchSensSlider = this.root.querySelector('#mp-touch-sens-slider')!;
+    this.touchSensReadout = this.root.querySelector('#mp-touch-sens-readout')!;
 
     this.root.querySelector('#mp-start-btn')!.addEventListener('click', () => this.cb.onStart());
     this.root.querySelector('#mp-retry-btn')!.addEventListener('click', () => this.cb.onRetry());
@@ -161,16 +203,68 @@ export class HUD {
     this.root.querySelector('#mp-pause-title-btn')!.addEventListener('click', () => this.cb.onReturnTitle());
     this.muteBtnEl.addEventListener('click', () => this.cb.onToggleMute());
     this.pauseBtnEl.addEventListener('click', () => this.cb.onTogglePause());
+    this.viewBtnEl.addEventListener('click', () => this.cb.onTogglePerspective());
+    this.sysToggleBtnEl.addEventListener('click', () => {
+      this.sysDrawerOpen = !this.sysDrawerOpen;
+      this.systemsCardEl.classList.toggle('open', this.sysDrawerOpen);
+      this.sysToggleBtnEl.classList.toggle('active', this.sysDrawerOpen);
+    });
+    this.titleSettingsBtnEl.addEventListener('click', () => {
+      this.titleSettingsOpen = !this.titleSettingsOpen;
+      this.titleSettingsWrapEl.classList.toggle('open', this.titleSettingsOpen);
+      this.titleSettingsBtnEl.textContent = this.titleSettingsOpen ? 'HIDE SETTINGS' : 'MISSION SETTINGS';
+    });
+
+    // Make Weld Minigame bar & Prompt bar directly tappable/holdable on touch screens!
+    this.weldWrapEl.addEventListener('pointerdown', (e) => {
+      if (!this.lastTouchMode) return;
+      e.preventDefault();
+      e.stopPropagation();
+      this.cb.onWeldTap();
+    });
+    this.promptWrapEl.addEventListener('pointerdown', (e) => {
+      if (!this.lastTouchMode) return;
+      e.preventDefault();
+      e.stopPropagation();
+      this.promptPointerId = e.pointerId;
+      try {
+        this.promptWrapEl.setPointerCapture?.(e.pointerId);
+      } catch {
+        // Ignore synthetic or ended pointers
+      }
+      this.cb.onPromptPress();
+    });
+    const releasePrompt = (e: PointerEvent) => {
+      if (e.pointerId !== this.promptPointerId) return;
+      this.promptPointerId = null;
+      this.cb.onPromptRelease();
+    };
+    this.promptWrapEl.addEventListener('pointerup', releasePrompt);
+    this.promptWrapEl.addEventListener('pointercancel', releasePrompt);
+
     this.wireBtns = Array.from(this.root.querySelectorAll<HTMLButtonElement>('.mp-wire-btn'));
     for (const btn of this.wireBtns) {
       btn.addEventListener('click', () => this.cb.onToggleWireframe());
     }
 
-    this.root.querySelectorAll<HTMLButtonElement>('.mp-q-btn').forEach((btn) => {
+    this.root.querySelectorAll<HTMLButtonElement>('.mp-q-btn[data-q]').forEach((btn) => {
       btn.addEventListener('click', () => {
         const q = btn.dataset.q as QualityTier;
         this.cb.onToggleQuality(q);
       });
+    });
+
+    for (const btn of this.touchPrefBtns) {
+      btn.addEventListener('click', () => {
+        const pref = btn.dataset.touch as TouchModePref;
+        if (pref === 'auto' || pref === 'on' || pref === 'off') {
+          this.cb.onSetTouchModePref(pref);
+        }
+      });
+    }
+    this.touchSensSlider.addEventListener('input', () => {
+      const val = Number(this.touchSensSlider.value);
+      if (Number.isFinite(val)) this.cb.onSetTouchSensitivity(val);
     });
 
     for (const btn of this.durationPresetBtns) {
@@ -273,6 +367,25 @@ export class HUD {
     `;
   }
 
+  private buildTouchControlMarkup(): string {
+    return `
+      <div class="mp-dur-panel mp-touch-panel">
+        <div class="mp-dur-hdr">
+          <span class="mp-dur-label">TOUCH CONTROLS &amp; LOOK SENSITIVITY</span>
+          <span id="mp-touch-sens-readout" class="mp-dur-readout mp-touch-sens-readout">1.00x</span>
+        </div>
+        <div class="mp-dur-row">
+          <div class="mp-dur-presets">
+            <button class="mp-dur-btn mp-touch-pref-btn active" data-touch="auto" type="button">AUTO</button>
+            <button class="mp-dur-btn mp-touch-pref-btn" data-touch="on" type="button">ON</button>
+            <button class="mp-dur-btn mp-touch-pref-btn" data-touch="off" type="button">OFF</button>
+          </div>
+          <input id="mp-touch-sens-slider" class="mp-dur-slider mp-touch-sens-slider" type="range" min="0.5" max="2.2" step="0.05" value="1.0" aria-label="Touch look sensitivity" />
+        </div>
+      </div>
+    `;
+  }
+
   private buildMarkup(): string {
     const sysRows = PART_DEFINITIONS.map(
       (d) => `
@@ -283,10 +396,14 @@ export class HUD {
         <span class="mp-sys-state">OFFLINE</span>
       </div>`
     ).join('');
+    const sysMiniDots = PART_DEFINITIONS.map(
+      (d) => `<span class="mp-mini-dot" data-mini-part="${d.id}" style="--acc:${d.accentCss}"></span>`
+    ).join('');
     const durationMarkup = this.buildDurationControlMarkup();
     const waveHeightMarkup = this.buildWaveHeightControlMarkup();
     const waveTuneMarkup = this.buildWaveTuneControlMarkup(false);
     const waveTuneCompactMarkup = this.buildWaveTuneControlMarkup(true);
+    const touchControlMarkup = this.buildTouchControlMarkup();
 
     return `
       <div id="mp-warn-vignette"></div>
@@ -310,11 +427,14 @@ export class HUD {
               <button class="mp-q-btn active" data-q="ultra">ULTRA</button>
             </div>
             <button class="mp-q-btn mp-wire-btn mp-wire-title-btn" type="button">WIREFRAME: OFF</button>
+            <button id="mp-title-settings-btn" class="mp-q-btn mp-title-settings-btn" type="button">MISSION SETTINGS</button>
           </div>
-          ${durationMarkup}
-          ${waveHeightMarkup}
-          ${waveTuneMarkup}
-          <div class="mp-controls-strip">
+          <div id="mp-title-settings-wrap" class="mp-title-settings-wrap">
+            ${durationMarkup}
+            ${waveHeightMarkup}
+            ${waveTuneMarkup}
+          </div>
+          <div class="mp-controls-strip mp-controls-desktop">
             <span><b>WASD</b> WADE</span>
             <span><b>SHIFT</b> SURGE / RCS DASH</span>
             <span><b>F / RMB</b> HYDRO-SONAR</span>
@@ -324,6 +444,12 @@ export class HUD {
             <span><b>V</b> 1P / 3P</span>
             <span><b>P / ESC</b> PAUSE</span>
             <span><b>M</b> AUDIO</span>
+          </div>
+          <div class="mp-controls-strip mp-controls-touch">
+            <span><b>LEFT STICK</b> WADE / EDGE SPRINT</span>
+            <span><b>DRAG</b> LOOK AROUND</span>
+            <span><b>PINCH</b> 3P ZOOM</span>
+            <span><b>RIGHT PAD</b> ACT · MAG-LOCK · DASH · SONAR</span>
           </div>
         </div>
       </section>
@@ -357,21 +483,30 @@ export class HUD {
         <div class="mp-util-row">
           <button id="mp-pause-btn" class="mp-pill-btn">[P] PAUSE</button>
           <button id="mp-mute-btn" class="mp-pill-btn">AUDIO ON</button>
-          <button id="mp-wire-btn" class="mp-pill-btn mp-wire-btn" type="button">WIREFRAME: OFF</button>
-          <div id="mp-sonar-pill" class="mp-tact-pill ready">[F] SONAR READY</div>
-          <div id="mp-brace-pill" class="mp-tact-pill">[SPACE] MAG-LOCK</div>
+          <button id="mp-view-btn" class="mp-pill-btn" type="button">1P VIEW</button>
+          <button id="mp-wire-btn" class="mp-pill-btn mp-wire-btn mp-wire-hud-btn" type="button">WIREFRAME: OFF</button>
+          <button id="mp-sys-toggle-btn" class="mp-pill-btn mp-sys-toggle-btn" type="button">
+            <span id="mp-sys-toggle-count">SYS 0/5</span>
+            <span id="mp-sys-toggle-dots" class="mp-sys-toggle-dots">${sysMiniDots}</span>
+          </button>
+          <div id="mp-sonar-pill" class="mp-tact-pill mp-kb-only ready">[F] SONAR READY</div>
+          <div id="mp-brace-pill" class="mp-tact-pill mp-kb-only">[SPACE] MAG-LOCK</div>
           <div id="mp-carried-pill" class="mp-carried-pill" style="display:none;"></div>
+          <div class="mp-touch-o2-wrap">
+            <span class="mp-k">O2</span>
+            <div class="mp-touch-o2-track"><div id="mp-touch-o2-fill"></div></div>
+          </div>
           ${waveTuneCompactMarkup}
         </div>
 
-        <!-- Bottom-Left Systems Checklist + O2 / RCS Bars -->
+        <!-- Bottom-Left (Desktop) / Collapsible Top-Left Drawer (Touch) Systems Checklist + O2 / RCS Bars -->
         <div class="mp-card mp-systems-card">
           <div class="mp-card-label">RANGER 01 SUBSYSTEMS</div>
           <div id="mp-systems-list">${sysRows}</div>
           <div class="mp-stamina-wrap">
             <div class="mp-bar-row"><span class="mp-k">SUIT O2 / EXERTION</span></div>
             <div class="mp-stamina-track"><div id="mp-stamina-fill"></div></div>
-            <div class="mp-bar-row" style="margin-top:6px;"><span class="mp-k">RCS HYDRO-DASH [SHIFT]</span></div>
+            <div class="mp-bar-row" style="margin-top:6px;"><span class="mp-k">RCS HYDRO-DASH</span></div>
             <div class="mp-stamina-track"><div id="mp-dash-fill"></div></div>
           </div>
         </div>
@@ -380,7 +515,7 @@ export class HUD {
         <div id="mp-heat-wrap" class="mp-heat-wrap" style="display:none;">
           <div class="mp-heat-hdr">
             <span>IGNITER THERMAL CORE</span>
-            <span class="mp-heat-hint">[SPACE] DIP-QUENCH</span>
+            <span id="mp-heat-hint" class="mp-heat-hint">[SPACE] DIP-QUENCH</span>
           </div>
           <div class="mp-heat-track"><div id="mp-heat-fill"></div></div>
         </div>
@@ -389,7 +524,7 @@ export class HUD {
         <div id="mp-weld-wrap" class="mp-weld-wrap" style="display:none;">
           <div class="mp-weld-hdr">
             <span>PLASMA ARC LOCK</span>
-            <span class="mp-weld-hint">TAP [SPACE] OR [CLICK] IN SWEET SPOT</span>
+            <span id="mp-weld-hint" class="mp-weld-hint">TAP [SPACE] OR [CLICK] IN SWEET SPOT</span>
           </div>
           <div class="mp-weld-track">
             <div id="mp-weld-zone" class="mp-weld-zone"></div>
@@ -402,7 +537,7 @@ export class HUD {
         <div id="mp-spool-wrap" class="mp-spool-wrap" style="display:none;">
           <div class="mp-weld-hdr">
             <span>MAIN AEROSPIKE IGNITION</span>
-            <span class="mp-weld-hint">HOLD [SPACE] / [W] — FULL THRUST!</span>
+            <span id="mp-spool-hint" class="mp-weld-hint">HOLD [SPACE] / [W] — FULL THRUST!</span>
           </div>
           <div class="mp-spool-track"><div id="mp-spool-fill"></div></div>
         </div>
@@ -432,6 +567,7 @@ export class HUD {
           <div class="mp-eyebrow">MISSION SUSPENDED</div>
           <h2 class="mp-pause-title">PAUSED</h2>
           <div id="mp-pause-meta" class="mp-pause-meta">REMAINING 05:00.00  //  SYSTEMS 0/5</div>
+          ${touchControlMarkup}
           ${durationMarkup}
           ${waveHeightMarkup}
           ${waveTuneMarkup}
@@ -869,6 +1005,343 @@ export class HUD {
         font-family: 'SF Mono', 'Menlo', monospace; font-size: 11px; color: #dbe8f2;
       }
       .mp-rank-badge { color: #ffd166; font-size: 15px; }
+
+      /* TOUCH & MOBILE/TABLET ADAPTATIONS */
+      .mp-controls-touch { display: none; }
+      .mp-title-settings-btn {
+        display: none;
+        border: 1px solid rgba(255,255,255,0.28);
+        background: rgba(14, 22, 30, 0.56);
+        backdrop-filter: blur(8px);
+      }
+      .mp-sys-toggle-btn {
+        display: none;
+        align-items: center;
+        gap: 7px;
+      }
+      .mp-sys-toggle-btn.active {
+        border-color: rgba(125, 240, 184, 0.78);
+        color: #caffea;
+        background: rgba(16, 48, 38, 0.84);
+      }
+      .mp-sys-toggle-dots {
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
+      }
+      .mp-mini-dot {
+        width: 6px;
+        height: 6px;
+        border-radius: 50%;
+        background: rgba(255, 255, 255, 0.25);
+      }
+      .mp-mini-dot.scattered { background: var(--acc); box-shadow: 0 0 6px var(--acc); }
+      .mp-mini-dot.carried { background: #ffd166; box-shadow: 0 0 6px #ffd166; }
+      .mp-mini-dot.installed { background: #38e59b; box-shadow: 0 0 6px #38e59b; }
+
+      .mp-touch-o2-wrap {
+        display: none;
+        align-items: center;
+        gap: 6px;
+        background: rgba(10, 18, 25, 0.72);
+        border: 1px solid rgba(215, 230, 240, 0.22);
+        padding: 5px 8px;
+        font-family: 'SF Mono', 'Menlo', monospace;
+        font-size: 8.5px;
+      }
+      .mp-touch-o2-track {
+        width: 64px;
+        height: 5px;
+        background: rgba(255, 255, 255, 0.16);
+        overflow: hidden;
+      }
+      #mp-touch-o2-fill {
+        height: 100%;
+        width: 100%;
+        background: linear-gradient(90deg, #58d4ff, #d4f4ff);
+        transition: width 0.08s linear;
+      }
+
+      /* Active Touch Mode (Phones & Tablets) */
+      html.mp-touch-active .mp-controls-desktop { display: none; }
+      html.mp-touch-active .mp-controls-touch { display: flex; }
+      html.mp-touch-active .mp-kb-only,
+      html.mp-touch-active #mp-sonar-pill,
+      html.mp-touch-active #mp-brace-pill,
+      html.mp-touch-active .mp-wire-hud-btn { display: none !important; }
+      html.mp-touch-active .mp-tune-compact { display: none !important; }
+      html.mp-touch-active .mp-sys-toggle-btn { display: inline-flex; }
+      html.mp-touch-active .mp-touch-o2-wrap { display: inline-flex; }
+      html.mp-touch-active .mp-pill-btn {
+        min-height: 34px;
+        padding: 7px 11px;
+        font-size: 9.5px;
+      }
+      html.mp-touch-active .mp-systems-card {
+        display: none;
+        top: calc(max(12px, env(safe-area-inset-top, 0px)) + 84px);
+        left: max(12px, env(safe-area-inset-left, 0px));
+        bottom: auto;
+        width: min(268px, calc(100vw - 24px));
+        z-index: 16;
+        backdrop-filter: blur(8px);
+        -webkit-backdrop-filter: blur(8px);
+      }
+      html.mp-touch-active .mp-systems-card.open {
+        display: block;
+      }
+      html.mp-touch-active .mp-weld-wrap,
+      html.mp-touch-active .mp-prompt-wrap {
+        pointer-events: auto;
+        cursor: pointer;
+        touch-action: none;
+      }
+      html.mp-touch-active .mp-weld-wrap {
+        border-color: rgba(255, 209, 102, 0.72);
+        box-shadow: 0 0 22px rgba(255, 209, 102, 0.18);
+      }
+      html.mp-touch-active .mp-subtitle {
+        top: calc(max(12px, env(safe-area-inset-top, 0px)) + 116px);
+        bottom: auto;
+        max-width: min(520px, 86vw);
+        font-size: 10px;
+        padding: 5px 12px;
+      }
+      html.mp-touch-active .mp-prompt-wrap {
+        bottom: calc(max(16px, env(safe-area-inset-bottom, 0px)) + 20px);
+        max-width: min(320px, calc(100vw - 32px));
+        padding: 8px 14px 8px 10px;
+      }
+      html.mp-touch-active .mp-heat-wrap,
+      html.mp-touch-active .mp-weld-wrap,
+      html.mp-touch-active .mp-spool-wrap {
+        bottom: calc(max(16px, env(safe-area-inset-bottom, 0px)) + 98px);
+        width: min(320px, calc(100vw - 32px));
+      }
+
+      /* Safe-area defaults & scrollable modals */
+      #mp-title {
+        padding:
+          max(28px, calc(env(safe-area-inset-top, 0px) + 18px))
+          max(36px, calc(env(safe-area-inset-right, 0px) + 20px))
+          max(28px, calc(env(safe-area-inset-bottom, 0px) + 18px))
+          max(36px, calc(env(safe-area-inset-left, 0px) + 20px));
+        overflow-y: auto;
+        -webkit-overflow-scrolling: touch;
+        touch-action: pan-y;
+        pointer-events: auto;
+      }
+      .mp-cta-row { flex-wrap: wrap; gap: 12px; }
+      .mp-pause-box,
+      .mp-end-box {
+        max-height: calc(100dvh - 24px);
+        max-width: calc(100vw - 24px);
+        overflow-y: auto;
+        -webkit-overflow-scrolling: touch;
+        touch-action: pan-y;
+      }
+
+      /* Tablet & narrow desktop (<= 1024px) */
+      @media (max-width: 1024px) {
+        .mp-util-row {
+          top: max(12px, env(safe-area-inset-top, 0px));
+          left: max(12px, env(safe-area-inset-left, 0px));
+          max-width: 27vw;
+          gap: 6px;
+        }
+        .mp-timer-card {
+          top: max(12px, env(safe-area-inset-top, 0px));
+          right: max(12px, env(safe-area-inset-right, 0px));
+          min-width: 176px;
+          padding: 9px 12px;
+        }
+        .mp-timer-val { font-size: 22px; }
+        .mp-compass-wrap {
+          top: max(12px, env(safe-area-inset-top, 0px));
+          width: min(400px, 40vw);
+        }
+      }
+
+      /* Portrait Phones & Narrow Screens (<= 767px) */
+      @media (max-width: 767px) {
+        #mp-title {
+          padding:
+            max(18px, calc(env(safe-area-inset-top, 0px) + 12px))
+            max(18px, calc(env(safe-area-inset-right, 0px) + 14px))
+            max(22px, calc(env(safe-area-inset-bottom, 0px) + 14px))
+            max(18px, calc(env(safe-area-inset-left, 0px) + 14px));
+          gap: 16px;
+        }
+        .mp-eyebrow { font-size: 9px; letter-spacing: 0.16em; }
+        .mp-h1 { font-size: clamp(28px, 9vw, 44px); letter-spacing: 0.14em; }
+        .mp-sub { font-size: 11px; letter-spacing: 0.34em; margin-top: 4px; }
+        .mp-brief { margin-top: 10px; font-size: 12px; line-height: 1.5; }
+        .mp-btn-primary { padding: 12px 22px; font-size: 11px; letter-spacing: 0.2em; }
+        .mp-title-settings-btn { display: inline-flex; }
+        .mp-title-settings-wrap { display: none; }
+        .mp-title-settings-wrap.open { display: block; }
+        .mp-tune-panel { grid-template-columns: 1fr; gap: 10px; }
+
+        /* Top bar split cleanly so compass never overlaps timer or buttons */
+        .mp-util-row {
+          top: max(8px, env(safe-area-inset-top, 0px));
+          left: max(10px, env(safe-area-inset-left, 0px));
+          max-width: calc(100vw - 172px);
+          gap: 4px;
+        }
+        html.mp-touch-active .mp-pill-btn {
+          min-height: 28px;
+          padding: 4px 7px;
+          font-size: 8.5px;
+          letter-spacing: 0.08em;
+        }
+        html.mp-touch-active .mp-touch-o2-wrap {
+          padding: 4px 6px;
+          gap: 4px;
+        }
+        html.mp-touch-active .mp-touch-o2-track {
+          width: 42px;
+        }
+        html.mp-touch-active .mp-carried-pill {
+          position: fixed;
+          top: calc(max(8px, env(safe-area-inset-top, 0px)) + 144px);
+          left: 50%;
+          transform: translateX(-50%);
+          padding: 3px 9px;
+          font-size: 8.5px;
+          white-space: nowrap;
+          z-index: 12;
+        }
+        .mp-wire-hud-btn { display: none; }
+        .mp-timer-card {
+          top: max(8px, env(safe-area-inset-top, 0px));
+          right: max(10px, env(safe-area-inset-right, 0px));
+          min-width: 124px;
+          max-width: 158px;
+          padding: 6px 8px;
+        }
+        .mp-timer-card .mp-card-label { font-size: 7px; letter-spacing: 0.12em; margin-bottom: 2px; }
+        .mp-timer-val { font-size: 16px; }
+        .mp-earth-row { font-size: 7.5px; gap: 4px; margin-top: 3px; padding: 2px 0; }
+        .mp-earth-row .mp-k { letter-spacing: 0.06em; }
+        .mp-wave-meta { font-size: 8px; gap: 6px; margin-top: 3px; }
+
+        .mp-compass-wrap {
+          top: calc(max(8px, env(safe-area-inset-top, 0px)) + 88px);
+          width: calc(100vw - 20px);
+          gap: 5px;
+        }
+        .mp-compass-bar { height: 48px; }
+        .mp-cm { font-size: 8.5px; padding: 1px 5px; }
+        .mp-surge-banner { font-size: 9px; letter-spacing: 0.1em; padding: 5px 10px; text-align: center; }
+
+        html.mp-touch-active .mp-systems-card {
+          top: calc(max(8px, env(safe-area-inset-top, 0px)) + 144px);
+        }
+        html.mp-touch-active .mp-subtitle {
+          top: calc(max(8px, env(safe-area-inset-top, 0px)) + 172px);
+          max-width: calc(100vw - 24px);
+          font-size: 9.5px;
+        }
+        /* Keep prompts & weld bar clear above bottom joystick + action buttons on portrait phones */
+        html.mp-touch-active .mp-prompt-wrap {
+          bottom: calc(max(12px, env(safe-area-inset-bottom, 0px)) + 216px);
+          width: calc(100vw - 28px);
+        }
+        html.mp-touch-active .mp-heat-wrap,
+        html.mp-touch-active .mp-weld-wrap,
+        html.mp-touch-active .mp-spool-wrap {
+          bottom: calc(max(12px, env(safe-area-inset-bottom, 0px)) + 286px);
+          width: calc(100vw - 28px);
+        }
+
+        .mp-pause-box { padding: 20px 18px; min-width: min(360px, calc(100vw - 24px)); }
+        .mp-pause-title { font-size: 24px; margin: 6px 0; }
+        .mp-end-box { padding: 26px 20px; }
+        .mp-end-title { font-size: 26px; }
+      }
+
+      /* Landscape Phones (short viewport height <= 500px) */
+      @media (max-height: 500px) {
+        #mp-title {
+          padding:
+            max(12px, env(safe-area-inset-top, 0px))
+            max(20px, env(safe-area-inset-right, 0px))
+            max(14px, env(safe-area-inset-bottom, 0px))
+            max(20px, env(safe-area-inset-left, 0px));
+          justify-content: flex-start;
+          gap: 10px;
+        }
+        .mp-h1 { font-size: 30px; }
+        .mp-sub { font-size: 11px; margin-top: 2px; }
+        .mp-brief { margin-top: 6px; font-size: 11.5px; line-height: 1.4; }
+        .mp-cta-row { margin-top: 10px; }
+        .mp-btn-primary { padding: 10px 20px; font-size: 11px; }
+        .mp-title-settings-btn { display: inline-flex; }
+        .mp-title-settings-wrap { display: none; }
+        .mp-title-settings-wrap.open { display: block; }
+        .mp-controls-strip { margin-top: 10px; gap: 8px 12px; font-size: 8.5px; }
+
+        .mp-util-row {
+          top: max(6px, env(safe-area-inset-top, 0px));
+          left: max(10px, env(safe-area-inset-left, 0px));
+          max-width: 34vw;
+          gap: 5px;
+        }
+        .mp-wire-hud-btn { display: none; }
+        .mp-compass-wrap {
+          top: max(6px, env(safe-area-inset-top, 0px));
+          width: min(320px, 38vw);
+          gap: 4px;
+        }
+        .mp-compass-bar { height: 42px; }
+        .mp-timer-card {
+          top: max(6px, env(safe-area-inset-top, 0px));
+          right: max(10px, env(safe-area-inset-right, 0px));
+          min-width: 132px;
+          padding: 6px 9px;
+        }
+        .mp-timer-card .mp-card-label { display: none; }
+        .mp-timer-val { font-size: 17px; }
+        .mp-earth-row { font-size: 8.5px; margin-top: 2px; padding: 2px 0; }
+        .mp-wave-meta { font-size: 8.5px; margin-top: 2px; gap: 8px; }
+
+        html.mp-touch-active .mp-systems-card {
+          top: calc(max(6px, env(safe-area-inset-top, 0px)) + 52px);
+          padding: 8px 10px;
+          width: 236px;
+        }
+        html.mp-touch-active .mp-subtitle {
+          top: calc(max(6px, env(safe-area-inset-top, 0px)) + 68px);
+          max-width: 48vw;
+          font-size: 9px;
+          padding: 4px 10px;
+        }
+        html.mp-touch-active .mp-prompt-wrap {
+          bottom: max(10px, env(safe-area-inset-bottom, 0px));
+          max-width: min(290px, 44vw);
+          padding: 6px 12px 6px 8px;
+        }
+        html.mp-touch-active .mp-ring { width: 32px; height: 32px; }
+        html.mp-touch-active #mp-prompt-main { font-size: 10.5px; }
+        html.mp-touch-active #mp-prompt-sub { font-size: 8px; }
+        html.mp-touch-active .mp-heat-wrap,
+        html.mp-touch-active .mp-weld-wrap,
+        html.mp-touch-active .mp-spool-wrap {
+          bottom: calc(max(10px, env(safe-area-inset-bottom, 0px)) + 68px);
+          width: min(300px, 46vw);
+          padding: 7px 11px;
+        }
+
+        .mp-pause-box { padding: 16px 20px; }
+        .mp-pause-title { font-size: 22px; margin: 4px 0; }
+        .mp-pause-meta { margin-bottom: 10px; }
+        .mp-dur-panel { padding: 8px 10px; margin-top: 8px; }
+        .mp-end-box { padding: 18px 24px; }
+        .mp-end-title { font-size: 24px; margin: 6px 0; }
+        .mp-end-sub { margin-bottom: 12px; }
+        .mp-end-stats { gap: 12px; margin-bottom: 14px; }
+      }
     `;
     document.head.appendChild(style);
   }
@@ -925,9 +1398,47 @@ export class HUD {
       }
     }
 
+    if (s.firstPerson !== this.lastFirstPerson || s.touchMode !== this.lastTouchMode) {
+      this.viewBtnEl.textContent = s.touchMode
+        ? s.firstPerson
+          ? '1P'
+          : '3P'
+        : s.firstPerson
+          ? '1P VIEW'
+          : '3P VIEW';
+    }
+    if (s.touchMode !== this.lastTouchMode) {
+      this.lastTouchMode = s.touchMode;
+      this.heatHintEl.textContent = s.touchMode ? 'TAP QUENCH' : '[SPACE] DIP-QUENCH';
+      this.weldHintEl.textContent = s.touchMode ? 'TAP BAR OR ARC LOCK IN GOLD ZONE' : 'TAP [SPACE] OR [CLICK] IN SWEET SPOT';
+      this.spoolHintEl.textContent = s.touchMode ? 'HOLD FULL THRUST BELOW!' : 'HOLD [SPACE] / [W] — FULL THRUST!';
+    }
+    this.lastFirstPerson = s.firstPerson;
+
+    if (s.touchModePref !== this.lastTouchPref) {
+      this.lastTouchPref = s.touchModePref;
+      for (const btn of this.touchPrefBtns) {
+        btn.classList.toggle('active', btn.dataset.touch === s.touchModePref);
+      }
+    }
+
+    if (Math.abs(s.touchSensitivity - this.lastTouchSens) > 0.001) {
+      this.lastTouchSens = s.touchSensitivity;
+      this.touchSensReadout.textContent = `${s.touchSensitivity.toFixed(2)}x`;
+      if (Math.abs(Number(this.touchSensSlider.value) - s.touchSensitivity) > 0.001) {
+        this.touchSensSlider.value = s.touchSensitivity.toFixed(2);
+      }
+    }
+
     const showPause = s.paused && (s.phase === 'playing' || s.phase === 'launching');
     this.pauseEl.style.display = showPause ? 'flex' : 'none';
-    this.pauseBtnEl.textContent = showPause ? '[P] RESUME' : '[P] PAUSE';
+    this.pauseBtnEl.textContent = s.touchMode
+      ? showPause
+        ? 'RESUME'
+        : 'PAUSE'
+      : showPause
+        ? '[P] RESUME'
+        : '[P] PAUSE';
     if (showPause) {
       const t = Math.max(0, s.timeRemaining);
       const mins = Math.floor(t / 60);
@@ -970,7 +1481,7 @@ export class HUD {
 
     if (s.quality !== this.lastQuality) {
       this.lastQuality = s.quality;
-      this.root.querySelectorAll<HTMLButtonElement>('.mp-q-btn:not(.mp-wire-btn)').forEach((btn) => {
+      this.root.querySelectorAll<HTMLButtonElement>('.mp-q-btn[data-q]').forEach((btn) => {
         btn.classList.toggle('active', btn.dataset.q === s.quality);
       });
     }
@@ -1038,7 +1549,8 @@ export class HUD {
     if (s.surgeWarning) {
       this.surgeBannerEl.style.display = 'block';
       const distTxt = s.surgeDistance !== null ? ` (${Math.round(s.surgeDistance)}m)` : '';
-      this.surgeBannerEl.textContent = `${s.surgeWarning}${distTxt}`;
+      const bannerTxt = s.touchMode ? s.surgeWarning.replace(/\[SPACE\]\s*/g, 'HOLD ') : s.surgeWarning;
+      this.surgeBannerEl.textContent = `${bannerTxt}${distTxt}`;
       const isSafe = s.bracing || s.sheltered || s.surgeWarning.includes('SURVIVED') || s.surgeWarning.includes('DEFLECTED');
       this.surgeBannerEl.classList.toggle('safe', isSafe);
     } else {
@@ -1048,40 +1560,52 @@ export class HUD {
     // Tactical Pills (Sonar + Mag-Lock / Sheltered)
     if (s.sonarCooldown <= 0.05) {
       this.sonarPillEl.textContent = '[F] SONAR READY';
-      this.sonarPillEl.className = 'mp-tact-pill ready';
+      this.sonarPillEl.className = 'mp-tact-pill mp-kb-only ready';
     } else {
       this.sonarPillEl.textContent = `[F] SONAR ${s.sonarCooldown.toFixed(1)}s`;
-      this.sonarPillEl.className = 'mp-tact-pill';
+      this.sonarPillEl.className = 'mp-tact-pill mp-kb-only';
     }
 
     if (s.bracing) {
       this.bracePillEl.textContent = 'MAG-LOCK ENGAGED';
-      this.bracePillEl.className = 'mp-tact-pill active';
+      this.bracePillEl.className = 'mp-tact-pill mp-kb-only active';
     } else if (s.sheltered) {
       this.bracePillEl.textContent = 'SHELTERED (COVER)';
-      this.bracePillEl.className = 'mp-tact-pill active';
+      this.bracePillEl.className = 'mp-tact-pill mp-kb-only active';
     } else {
       this.bracePillEl.textContent = '[SPACE] MAG-LOCK';
-      this.bracePillEl.className = 'mp-tact-pill';
+      this.bracePillEl.className = 'mp-tact-pill mp-kb-only';
     }
 
-    // Systems rows
+    // Systems rows & compact touch status dots
+    this.sysToggleCountEl.textContent = `SYS ${s.installedCount}/5`;
     for (const part of s.parts) {
       const row = this.systemsListEl.querySelector(`[data-part="${part.id}"]`);
-      if (!row) continue;
-      row.className = `mp-sys-row ${part.status}`;
-      row.querySelector('.mp-sys-state')!.textContent =
-        part.status === 'installed' ? 'ONLINE' : part.status === 'carried' ? 'CARRIED' : 'OFFLINE';
+      if (row) {
+        row.className = `mp-sys-row ${part.status}`;
+        row.querySelector('.mp-sys-state')!.textContent =
+          part.status === 'installed' ? 'ONLINE' : part.status === 'carried' ? 'CARRIED' : 'OFFLINE';
+      }
+      const miniDot = this.sysToggleDotsEl.querySelector(`[data-mini-part="${part.id}"]`);
+      if (miniDot) {
+        miniDot.className = `mp-mini-dot ${part.status}`;
+      }
     }
 
-    this.staminaFillEl.style.width = `${Math.round(s.stamina * 100)}%`;
+    const o2Pct = `${Math.round(s.stamina * 100)}%`;
+    this.staminaFillEl.style.width = o2Pct;
+    this.touchO2FillEl.style.width = o2Pct;
     this.dashFillEl.style.width = `${Math.round(s.dashCharge * 100)}%`;
-    this.muteBtnEl.textContent = s.muted ? 'AUDIO MUTED' : 'AUDIO ON';
+    this.muteBtnEl.textContent = s.touchMode ? (s.muted ? 'MUTED' : 'AUDIO') : s.muted ? 'AUDIO MUTED' : 'AUDIO ON';
 
     if (s.carriedPartId) {
       const def = PART_DEFINITIONS.find((d) => d.id === s.carriedPartId);
       this.carriedPillEl.style.display = 'block';
-      this.carriedPillEl.textContent = def ? `CARRYING: ${def.shortName} (${def.traitTag}) — [Q] TOSS` : '';
+      this.carriedPillEl.textContent = def
+        ? s.touchMode
+          ? `CARRYING: ${def.shortName} (${def.traitTag})`
+          : `CARRYING: ${def.shortName} (${def.traitTag}) — [Q] TOSS`
+        : '';
     } else {
       this.carriedPillEl.style.display = 'none';
     }

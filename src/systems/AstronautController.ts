@@ -142,7 +142,9 @@ export class AstronautController {
 
       const sprinting = input.sprint && this.stamina > 0.08 && !this.carryHeavy;
       const carryMax = this.carryHeavy ? 3.55 : this.coolantBoost ? 5.55 : 4.55;
-      const maxSpd = this.dashTimer > 0 ? 11.0 : this.isCarrying ? carryMax : sprinting ? 8.2 : 5.3;
+      const inputMag = Math.min(1, Math.hypot(input.fwd, input.right));
+      const baseSpd = this.isCarrying ? carryMax : sprinting ? 8.2 : 5.3;
+      const maxSpd = this.dashTimer > 0 ? 11.0 : baseSpd * (0.28 + 0.72 * inputMag);
 
       if (sprinting && this.dashTimer <= 0) this.stamina = Math.max(0, this.stamina - dt * 0.22);
       else this.stamina = Math.min(1, this.stamina + dt * 0.18 * regenMult);

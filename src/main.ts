@@ -11,6 +11,7 @@ import {
   DEFAULT_WAVE_DEFORM,
   DEFAULT_WAVE_HEIGHT,
   DEFAULT_WAVE_IRREGULARITY,
+  InteractKind,
   MAX_MISSION_DURATION,
   MAX_WAVE_DEFORM,
   MAX_WAVE_HEIGHT,
@@ -25,6 +26,7 @@ import {
   PartRuntimeState,
   QualityTier,
   TOTAL_MISSION_TIME,
+  TouchModePref,
   SEABED_Y,
   RANGER_POS,
   RANGER_YAW,
@@ -48,6 +50,7 @@ import { WaterSplashSystem } from './systems/WaterSplashSystem';
 import { AstronautController } from './systems/AstronautController';
 import { CameraController } from './systems/CameraController';
 import { GameplayDirector, GameplayEventHooks } from './systems/GameplayDirector';
+import { TouchControls } from './systems/TouchControls';
 import { AudioEngine } from './audio/AudioEngine';
 import { HUD } from './ui/HUD';
 
@@ -263,6 +266,11 @@ class GameApp {
   private readonly carriedMeshes = new Map<PartId, THREE.Group>();
   private readonly audio = new AudioEngine();
   private readonly hud: HUD;
+  private readonly touchControls: TouchControls;
+  private readonly isInitialTouchDevice: boolean;
+  private readonly isCompactMobile: boolean;
+  private promptInteractHeld = false;
+  private lastTouchEventMs = 0;
   private ready = false;
   private visorWetness = 0.42;
   private suitSurgeWetness = 0.14;
@@ -318,15 +326,28 @@ class GameApp {
 
   constructor() {
     this.canvas = document.getElementById('game-canvas') as HTMLCanvasElement;
+    this.isInitialTouchDevice =
+      'ontouchstart' in window ||
+      (navigator.maxTouchPoints ?? 0) > 0 ||
+      (window.matchMedia?.('(pointer: coarse)').matches ?? false);
+    this.isCompactMobile = this.isInitialTouchDevice && Math.min(window.innerWidth, window.innerHeight) < 640;
+    this.quality = this.isInitialTouchDevice ? 'high' : 'ultra';
+
+    const initW = window.innerWidth;
+    const initH = window.innerHeight;
+    const initPr =
+      this.quality === 'ultra'
+        ? Math.min(window.devicePixelRatio || 1, 2)
+        : Math.min(window.devicePixelRatio || 1, this.isCompactMobile ? 1.5 : 1.35);
 
     this.renderer = new THREE.WebGLRenderer({
       canvas: this.canvas,
-      antialias: true,
+      antialias: !this.isCompactMobile,
       powerPreference: 'high-performance',
       preserveDrawingBuffer: false,
     });
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
-    this.renderer.setSize(window.innerWidth, window.innerHeight);
+    this.renderer.setPixelRatio(initPr);
+    this.renderer.setSize(initW, initH);
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.04;
     this.renderer.shadowMap.enabled = true;
@@ -338,22 +359,24 @@ class GameApp {
     this.scene.background = SKY_HORIZON_COLOR.clone();
     this.scene.fog = new THREE.FogExp2(SKY_HORIZON_COLOR.getHex(), 0.00046);
 
-    this.camera = new THREE.PerspectiveCamera(58, window.innerWidth / window.innerHeight, 0.04, 32000);
+    this.camera = new THREE.PerspectiveCamera(this.computeResponsiveFov(initW, initH), initW / Math.max(1, initH), 0.04, 32000);
     this.reflectionCamera = this.camera.clone();
     this.cameraCtrl = new CameraController(this.camera);
     this.scene.add(this.camera);
 
-    // Real-time planar reflection (0.55x res) & underwater-clipped refraction (0.60x res) targets!
-    const rw = Math.max(1, Math.floor(window.innerWidth * 0.55));
-    const rh = Math.max(1, Math.floor(window.innerHeight * 0.55));
+    // Real-time planar reflection & underwater-clipped refraction targets (adaptive scale for mobile GPUs!)
+    const reflScale = this.quality === 'ultra' ? 0.55 : 0.42;
+    const refrScale = this.quality === 'ultra' ? 0.60 : 0.46;
+    const rw = Math.max(1, Math.floor(initW * reflScale));
+    const rh = Math.max(1, Math.floor(initH * reflScale));
     this.reflectionTarget = new THREE.WebGLRenderTarget(rw, rh, {
       minFilter: THREE.LinearFilter,
       magFilter: THREE.LinearFilter,
       format: THREE.RGBAFormat,
       depthBuffer: true,
     });
-    const fw = Math.max(1, Math.floor(window.innerWidth * 0.60));
-    const fh = Math.max(1, Math.floor(window.innerHeight * 0.60));
+    const fw = Math.max(1, Math.floor(initW * refrScale));
+    const fh = Math.max(1, Math.floor(initH * refrScale));
     const depthTex = new THREE.DepthTexture(fw, fh);
     depthTex.format = THREE.DepthFormat;
     depthTex.type = THREE.UnsignedIntType;
@@ -383,7 +406,8 @@ class GameApp {
     this.sunLight = new THREE.DirectionalLight(0xffe9cc, 3.10);
     this.sunLight.position.copy(GARGANTUA_DIR).multiplyScalar(140);
     this.sunLight.castShadow = true;
-    this.sunLight.shadow.mapSize.set(2048, 2048);
+    const initShadowSize = this.quality === 'ultra' ? 2048 : 1024;
+    this.sunLight.shadow.mapSize.set(initShadowSize, initShadowSize);
     this.sunLight.shadow.camera.near = 20;
     this.sunLight.shadow.camera.far = 280;
     // Wide 84m x 84m shadow frustum (~4.1cm/texel) covering Ranger, astronaut & surrounding wreckage
@@ -421,12 +445,21 @@ class GameApp {
     this.particles = new ParticleSystem(this.textures);
     this.scene.add(this.particles.group);
 
-    // Post-processing pipeline (WebGL2 4x MSAA + GTAO contact shading + selective bloom + IMAX film grade)
-    const msaaTarget = new THREE.WebGLRenderTarget(window.innerWidth, window.innerHeight, {
+    // Post-processing pipeline (WebGL2 MSAA + GTAO contact shading + selective bloom + IMAX film grade)
+    const msaaSamples = !this.renderer.capabilities.isWebGL2
+      ? 0
+      : this.isCompactMobile
+        ? 0
+        : this.isInitialTouchDevice
+          ? 2
+          : 4;
+    const msaaTarget = new THREE.WebGLRenderTarget(initW, initH, {
       type: THREE.HalfFloatType,
-      samples: this.renderer.capabilities.isWebGL2 ? 4 : 0,
+      samples: msaaSamples,
     });
     this.composer = new EffectComposer(this.renderer, msaaTarget);
+    this.composer.setPixelRatio(initPr);
+    this.composer.setSize(initW, initH);
     this.composer.addPass(new RenderPass(this.scene, this.camera));
 
     this.gtaoPass = new GTAOPass(this.scene, this.camera, window.innerWidth, window.innerHeight);
@@ -480,22 +513,25 @@ class GameApp {
         for (const obj of hidden) obj.visible = true;
       }
     };
+    this.gtaoPass.enabled = this.quality === 'ultra';
     this.composer.addPass(this.gtaoPass);
 
     this.bloomPass = new UnrealBloomPass(
-      new THREE.Vector2(Math.floor(window.innerWidth * 0.5), Math.floor(window.innerHeight * 0.5)),
+      new THREE.Vector2(Math.floor(initW * 0.5), Math.floor(initH * 0.5)),
       0.16,
       0.26,
       1.15
     );
     this.composer.addPass(this.bloomPass);
     this.gradePass = new ShaderPass(CINEMATIC_GRADE_SHADER);
-    this.gradePass.uniforms.uResolution.value.set(window.innerWidth, window.innerHeight);
+    this.gradePass.uniforms.uResolution.value.set(initW, initH);
     this.composer.addPass(this.gradePass);
     this.composer.addPass(new OutputPass());
 
+    const hudRoot = document.getElementById('hud-root')!;
+
     // HUD
-    this.hud = new HUD(document.getElementById('hud-root')!, {
+    this.hud = new HUD(hudRoot, {
       onStart: () => this.startGame(),
       onRetry: () => this.resetGame(true),
       onReturnTitle: () => this.resetGame(false),
@@ -507,6 +543,93 @@ class GameApp {
       onToggleQuality: (q) => this.setQuality(q),
       onToggleWireframe: () => this.toggleWireframe(),
       onToggleMute: () => this.toggleMute(),
+      onTogglePerspective: () => {
+        this.cameraCtrl.firstPerson = !this.cameraCtrl.firstPerson;
+      },
+      onSetTouchModePref: (pref: TouchModePref) => this.touchControls.setPref(pref),
+      onSetTouchSensitivity: (sens: number) => this.touchControls.setSensitivity(sens),
+      onWeldTap: () => {
+        this.audio.unlock();
+        if (this.phase === 'playing' && !this.paused && this.astronautCtrl?.isRepairing) {
+          this.fireWeldStrike();
+        }
+      },
+      onPromptPress: () => {
+        this.audio.unlock();
+        if (this.phase !== 'playing' || this.paused) return;
+        this.promptInteractHeld = true;
+        this.handleQuickInteract();
+      },
+      onPromptRelease: () => {
+        this.promptInteractHeld = false;
+        this.releaseInteractHold();
+      },
+    });
+
+    // Multi-touch controls for mobile phones & tablets
+    this.touchControls = new TouchControls(hudRoot, this.canvas, {
+      onLookDelta: (dx, dy) => {
+        if (this.phase === 'playing' && !this.paused) {
+          this.cameraCtrl.addLookDelta(dx, dy);
+        }
+      },
+      onZoomDelta: (deltaY) => {
+        if (this.phase === 'playing' && !this.paused) {
+          this.cameraCtrl.addZoomDelta(deltaY);
+        }
+      },
+      onInteractDown: () => {
+        if (this.phase === 'playing' && !this.paused) {
+          this.handleQuickInteract();
+        }
+      },
+      onInteractUp: () => {
+        this.releaseInteractHold();
+      },
+      onBraceDown: () => {
+        if (this.phase === 'playing' && !this.paused && !this.astronautCtrl.isBracing) {
+          this.astronautCtrl.isBracing = true;
+          this.audio.playBootLock(true);
+        }
+      },
+      onBraceUp: () => {
+        if (this.astronautCtrl?.isBracing) {
+          this.astronautCtrl.isBracing = false;
+          this.audio.playBootLock(false);
+        }
+      },
+      onQuench: () => {
+        if (this.phase === 'playing' && !this.paused) {
+          this.director.quenchIgniter(this.gameplayHooks);
+        }
+      },
+      onWeldStrike: () => {
+        if (this.phase === 'playing' && !this.paused && this.astronautCtrl?.isRepairing) {
+          this.fireWeldStrike();
+        }
+      },
+      onSonar: () => {
+        if (this.phase === 'playing' && !this.paused) {
+          this.director.triggerSonar(this.astronautCtrl.position.x, this.astronautCtrl.position.z, this.gameplayHooks);
+        }
+      },
+      onDash: () => {
+        if (this.phase === 'playing' && !this.paused) {
+          this.tryTriggerHydroDash(true);
+        }
+      },
+      onToss: () => {
+        if (this.phase === 'playing' && !this.paused) {
+          this.throwCarriedPart();
+        }
+      },
+      onModeChanged: () => {
+        // HUD picks up touchMode automatically on next frame
+      },
+      onUserGesture: () => {
+        this.lastTouchEventMs = performance.now();
+        this.audio.unlock();
+      },
     });
 
     this.gameplayHooks = {
@@ -651,9 +774,39 @@ class GameApp {
     this.loop(performance.now());
   }
 
+  private computeResponsiveFov(width: number, height: number): number {
+    const aspect = width / Math.max(1, height);
+    if (aspect >= 1.05) return 58;
+    // Gently widen vertical FOV on portrait phones/tablets so horizontal view doesn't feel cramped
+    const t = THREE.MathUtils.clamp((1.05 - aspect) / 0.62, 0, 1);
+    return 58 + t * 18;
+  }
+
+  private handleViewportResize(): void {
+    const w = Math.max(1, Math.round(window.visualViewport?.width ?? window.innerWidth));
+    const h = Math.max(1, Math.round(window.visualViewport?.height ?? window.innerHeight));
+    this.camera.fov = this.computeResponsiveFov(w, h);
+    this.camera.aspect = w / h;
+    this.camera.updateProjectionMatrix();
+    this.reflectionCamera.fov = this.camera.fov;
+    this.reflectionCamera.aspect = this.camera.aspect;
+    this.reflectionCamera.updateProjectionMatrix();
+    const reflScale = this.quality === 'ultra' ? 0.55 : 0.42;
+    const refrScale = this.quality === 'ultra' ? 0.60 : 0.46;
+    this.reflectionTarget.setSize(Math.max(1, Math.floor(w * reflScale)), Math.max(1, Math.floor(h * reflScale)));
+    this.refractionTarget.setSize(Math.max(1, Math.floor(w * refrScale)), Math.max(1, Math.floor(h * refrScale)));
+    this.renderer.setSize(w, h);
+    this.composer.setSize(w, h);
+    this.bloomPass.resolution.set(Math.floor(w * 0.5), Math.floor(h * 0.5));
+    this.gradePass.uniforms.uResolution.value.set(w, h);
+  }
+
   private setQuality(q: QualityTier): void {
     this.quality = q;
-    const pr = q === 'ultra' ? Math.min(window.devicePixelRatio || 1, 2) : Math.min(window.devicePixelRatio || 1, 1.25);
+    const pr =
+      q === 'ultra'
+        ? Math.min(window.devicePixelRatio || 1, 2)
+        : Math.min(window.devicePixelRatio || 1, this.isCompactMobile ? 1.5 : 1.35);
     const shadowSize = q === 'ultra' ? 2048 : 1024;
     if (this.sunLight.shadow.mapSize.x !== shadowSize) {
       this.sunLight.shadow.mapSize.set(shadowSize, shadowSize);
@@ -661,12 +814,10 @@ class GameApp {
       this.sunLight.shadow.map = null;
     }
     this.renderer.setPixelRatio(pr);
-    this.renderer.setSize(window.innerWidth, window.innerHeight);
     this.composer.setPixelRatio(pr);
-    this.composer.setSize(window.innerWidth, window.innerHeight);
     this.gtaoPass.enabled = q === 'ultra';
-    this.bloomPass.resolution.set(Math.floor(window.innerWidth * 0.5), Math.floor(window.innerHeight * 0.5));
     this.bloomPass.enabled = true;
+    this.handleViewportResize();
   }
 
   public toggleWireframe(): void {
@@ -749,6 +900,8 @@ class GameApp {
     if (p) {
       this.keys.clear();
       this.isDragging = false;
+      this.promptInteractHeld = false;
+      this.touchControls.resetInputs();
       if (document.pointerLockElement === this.canvas) {
         document.exitPointerLock?.();
       }
@@ -825,6 +978,8 @@ class GameApp {
 
   public resetGame(autoStart = false): void {
     this.paused = false;
+    this.promptInteractHeld = false;
+    this.touchControls.resetInputs();
     this.audio.setPaused(false);
     this.timeRemaining = this.missionDuration;
     this.missionElapsed = 0;
@@ -939,21 +1094,57 @@ class GameApp {
     return res.hit;
   }
 
+  private releaseInteractHold(): void {
+    if (this.keys.has('KeyE') || this.touchControls.interactHeld || this.promptInteractHeld) return;
+    this.repairHoldTime = 0;
+    this.repairingPartId = null;
+    this.director.cutHoldProgress = 0;
+    if (this.astronautCtrl) {
+      this.astronautCtrl.isRepairing = false;
+    }
+  }
+
+  private tryTriggerHydroDash(allowForwardFallback: boolean): void {
+    const keyFwd = (this.keys.has('KeyW') || this.keys.has('ArrowUp') ? 1 : 0) - (this.keys.has('KeyS') || this.keys.has('ArrowDown') ? 1 : 0);
+    const keyRight = (this.keys.has('KeyD') || this.keys.has('ArrowRight') ? 1 : 0) - (this.keys.has('KeyA') || this.keys.has('ArrowLeft') ? 1 : 0);
+    let fwd = THREE.MathUtils.clamp(keyFwd + this.touchControls.fwd, -1, 1);
+    const right = THREE.MathUtils.clamp(keyRight + this.touchControls.right, -1, 1);
+    if (Math.abs(fwd) <= 0.01 && Math.abs(right) <= 0.01) {
+      if (!allowForwardFallback) return;
+      fwd = 1;
+    }
+    const sinY = Math.sin(this.cameraCtrl.yaw);
+    const cosY = Math.cos(this.cameraCtrl.yaw);
+    let dx = -sinY * fwd + cosY * right;
+    let dz = -cosY * fwd - sinY * right;
+    const l = Math.hypot(dx, dz) || 1;
+    dx /= l;
+    dz /= l;
+    if (this.astronautCtrl.triggerHydroDash(dx, dz)) {
+      this.audio.playDashBurst();
+      this.waterSplashes.spawnFootSplash(this.astronautCtrl.position.x, this.astronautCtrl.position.z, dx, dz, 1.65, (ix, iz, r, s, f) =>
+        this.waterSim.addDrop(ix, iz, r, s, f)
+      );
+      this.suitSurgeWetness = Math.min(1, this.suitSurgeWetness + 0.32);
+      this.cameraCtrl.addShake(0.20);
+    }
+  }
+
   private bindEvents(): void {
-    window.addEventListener('resize', () => {
-      const w = window.innerWidth;
-      const h = window.innerHeight;
-      this.camera.aspect = w / h;
-      this.camera.updateProjectionMatrix();
-      this.reflectionCamera.aspect = this.camera.aspect;
-      this.reflectionCamera.updateProjectionMatrix();
-      this.reflectionTarget.setSize(Math.max(1, Math.floor(w * 0.55)), Math.max(1, Math.floor(h * 0.55)));
-      this.refractionTarget.setSize(Math.max(1, Math.floor(w * 0.60)), Math.max(1, Math.floor(h * 0.60)));
-      this.renderer.setSize(w, h);
-      this.composer.setSize(w, h);
-      this.bloomPass.resolution.set(Math.floor(w * 0.5), Math.floor(h * 0.5));
-      this.gradePass.uniforms.uResolution.value.set(w, h);
+    window.addEventListener('resize', () => this.handleViewportResize());
+    window.addEventListener('orientationchange', () => {
+      window.setTimeout(() => this.handleViewportResize(), 120);
     });
+    window.visualViewport?.addEventListener('resize', () => this.handleViewportResize());
+
+    window.addEventListener(
+      'touchstart',
+      () => {
+        this.lastTouchEventMs = performance.now();
+        this.audio.unlock();
+      },
+      { passive: true, capture: true }
+    );
 
     window.addEventListener('keydown', (e) => {
       if ((e.code === 'KeyP' || e.code === 'Escape') && !e.repeat && (this.phase === 'playing' || this.phase === 'launching')) {
@@ -990,25 +1181,7 @@ class GameApp {
         }
       }
       if ((e.code === 'ShiftLeft' || e.code === 'ShiftRight') && this.phase === 'playing' && !e.repeat) {
-        const fwd = (this.keys.has('KeyW') || this.keys.has('ArrowUp') ? 1 : 0) - (this.keys.has('KeyS') || this.keys.has('ArrowDown') ? 1 : 0);
-        const right = (this.keys.has('KeyD') || this.keys.has('ArrowRight') ? 1 : 0) - (this.keys.has('KeyA') || this.keys.has('ArrowLeft') ? 1 : 0);
-        if (Math.abs(fwd) > 0.01 || Math.abs(right) > 0.01) {
-          const sinY = Math.sin(this.cameraCtrl.yaw);
-          const cosY = Math.cos(this.cameraCtrl.yaw);
-          let dx = -sinY * fwd + cosY * right;
-          let dz = -cosY * fwd - sinY * right;
-          const l = Math.hypot(dx, dz) || 1;
-          dx /= l;
-          dz /= l;
-          if (this.astronautCtrl.triggerHydroDash(dx, dz)) {
-            this.audio.playDashBurst();
-            this.waterSplashes.spawnFootSplash(this.astronautCtrl.position.x, this.astronautCtrl.position.z, dx, dz, 1.65, (ix, iz, r, s, f) =>
-              this.waterSim.addDrop(ix, iz, r, s, f)
-            );
-            this.suitSurgeWetness = Math.min(1, this.suitSurgeWetness + 0.32);
-            this.cameraCtrl.addShake(0.20);
-          }
-        }
+        this.tryTriggerHydroDash(false);
       }
       if (e.code === 'KeyE' && this.phase === 'playing' && !e.repeat) {
         this.handleQuickInteract();
@@ -1019,10 +1192,7 @@ class GameApp {
       this.keys.delete(e.code);
       if (this.paused) return;
       if (e.code === 'KeyE') {
-        this.repairHoldTime = 0;
-        this.repairingPartId = null;
-        this.director.cutHoldProgress = 0;
-        this.astronautCtrl.isRepairing = false;
+        this.releaseInteractHold();
       }
       if (e.code === 'Space' && this.astronautCtrl.isBracing) {
         this.astronautCtrl.isBracing = false;
@@ -1033,6 +1203,8 @@ class GameApp {
     this.canvas.addEventListener('contextmenu', (e) => e.preventDefault());
 
     this.canvas.addEventListener('mousedown', (e) => {
+      // Ignore synthetic compatibility mouse events fired right after touch gestures
+      if (performance.now() - this.lastTouchEventMs < 650) return;
       this.audio.unlock();
       if (this.phase !== 'playing' || this.paused) return;
       if (e.button === 2) {
@@ -1042,7 +1214,7 @@ class GameApp {
       if (e.button === 0 && this.astronautCtrl.isRepairing) {
         this.fireWeldStrike();
       }
-      if (document.pointerLockElement !== this.canvas && e.button === 0) {
+      if (!this.touchControls.isActive() && document.pointerLockElement !== this.canvas && e.button === 0) {
         try {
           this.canvas.requestPointerLock?.();
         } catch {
@@ -1134,9 +1306,9 @@ class GameApp {
     this.subtitleTimer = 8;
   }
 
-  private updateGameplay(dt: number): { promptText: string | null; promptSub: string | null } {
+  private updateGameplay(dt: number): { promptText: string | null; promptSub: string | null; interactKind: InteractKind } {
     if (this.phase !== 'playing') {
-      return { promptText: null, promptSub: null };
+      return { promptText: null, promptSub: null, interactKind: 'none' };
     }
 
     this.timeRemaining = Math.max(0, this.timeRemaining - dt);
@@ -1164,13 +1336,15 @@ class GameApp {
     if (this.timeRemaining <= 0) {
       this.phase = 'wiped_out';
       this.audio.playLaunchIgnition();
-      return { promptText: null, promptSub: null };
+      return { promptText: null, promptSub: null, interactKind: 'none' };
     }
 
     const px = this.astronautCtrl.position.x;
     const pz = this.astronautCtrl.position.z;
     let promptText: string | null = null;
     let promptSub: string | null = null;
+    let interactKind: InteractKind = 'none';
+    const isTouch = this.touchControls.isActive();
 
     // Sync unique module physical traits onto AstronautController
     this.astronautCtrl.carryHeavy = this.carriedPartId === 'fuel_cell';
@@ -1191,15 +1365,20 @@ class GameApp {
     const relayInstalled = this.salvageObjects.some((s) => s.def.id === 'relay' && s.installed);
     const emergencyThreshold = Math.min(45, this.missionDuration * 0.25);
     const emergencyLaunchReady = installedCount === 4 && this.timeRemaining <= emergencyThreshold;
-    const holdingE = this.keys.has('KeyE');
+    const holdingE = this.keys.has('KeyE') || this.touchControls.interactHeld || this.promptInteractHeld;
 
     if ((installedCount === 5 || emergencyLaunchReady) && !this.carriedPartId) {
       const rampPos = this.ranger.getBoardingWorldPos();
       const dRamp = Math.hypot(px - rampPos.x, pz - rampPos.z);
       if (dRamp < 6.8) {
+        interactKind = emergencyLaunchReady ? 'override' : 'launch';
         promptText = emergencyLaunchReady
-          ? '[E] EMERGENCY OVERRIDE LAUNCH (4/5)'
-          : '[E] BOARD RANGER & IGNITE';
+          ? isTouch
+            ? 'TAP LAUNCH — EMERGENCY OVERRIDE (4/5)'
+            : '[E] EMERGENCY OVERRIDE LAUNCH (4/5)'
+          : isTouch
+            ? 'TAP LAUNCH — BOARD RANGER & IGNITE'
+            : '[E] BOARD RANGER & IGNITE';
         promptSub = emergencyLaunchReady
           ? 'CRITICAL WAVE DISTANCE — SCRUB FINAL MODULE & LAUNCH NOW'
           : 'ALL 5 SUBSYSTEMS ONLINE — LAUNCH IMMEDIATELY';
@@ -1212,6 +1391,7 @@ class GameApp {
 
       if (bay && (dBay < 5.6 || dHull < 10.2)) {
         const def = PART_DEFINITIONS.find((d) => d.id === this.carriedPartId)!;
+        interactKind = 'weld';
         if (holdingE) {
           this.astronautCtrl.isRepairing = true;
           this.repairingPartId = this.carriedPartId;
@@ -1224,7 +1404,9 @@ class GameApp {
           this.particles.spawnSparks(tipPos, 5, true);
 
           promptText = `WELDING ${def.shortName}... ${Math.min(100, Math.round((this.repairHoldTime / this.repairDuration) * 100))}%`;
-          promptSub = `${def.bayName} · TAP [SPACE / CLICK] ON GOLD ZONE (+38%)`;
+          promptSub = isTouch
+            ? `${def.bayName} · TAP ARC LOCK ON GOLD ZONE (+38%)`
+            : `${def.bayName} · TAP [SPACE / CLICK] ON GOLD ZONE (+38%)`;
 
           if (this.repairHoldTime >= this.repairDuration) {
             this.completeInstall(this.carriedPartId);
@@ -1233,7 +1415,7 @@ class GameApp {
           if (!this.forceDebugRepair) this.astronautCtrl.isRepairing = false;
           this.repairingPartId = null;
           this.repairHoldTime = Math.max(0, this.repairHoldTime - dt * 1.5);
-          promptText = `[HOLD E] WELD ${def.shortName}`;
+          promptText = isTouch ? `HOLD WELD — ${def.shortName}` : `[HOLD E] WELD ${def.shortName}`;
           promptSub = `${def.bayName}${relayInstalled ? ' · CASE+ SPEED BOOST ACTIVE' : ''}`;
         }
       } else {
@@ -1256,6 +1438,7 @@ class GameApp {
       }
       if (best) {
         if (best.def.needsCut && !this.director.avionicsFreed) {
+          interactKind = 'cut';
           if (holdingE) {
             this.astronautCtrl.isRepairing = true;
             this.director.cutHoldProgress += dt / 1.05;
@@ -1275,17 +1458,22 @@ class GameApp {
             }
           } else {
             this.director.cutHoldProgress = Math.max(0, this.director.cutHoldProgress - dt * 1.4);
-            promptText = `[HOLD E] PLASMA-CUT CLAMPED ${best.def.shortName}`;
+            promptText = isTouch
+              ? `HOLD CUT — CLAMPED ${best.def.shortName}`
+              : `[HOLD E] PLASMA-CUT CLAMPED ${best.def.shortName}`;
             promptSub = best.def.traitHint;
           }
         } else {
-          promptText = `[E] PICK UP ${best.def.name.toUpperCase()}`;
+          interactKind = 'pickup';
+          promptText = isTouch
+            ? `TAP PICK UP — ${best.def.name.toUpperCase()}`
+            : `[E] PICK UP ${best.def.name.toUpperCase()}`;
           promptSub = `${best.def.traitTag} · ${best.def.description}`;
         }
       }
     }
 
-    return { promptText, promptSub };
+    return { promptText, promptSub, interactKind };
   }
 
   private completeInstall(id: PartId): void {
@@ -1384,27 +1572,29 @@ class GameApp {
       } else {
         this.composer.render();
       }
-      this.syncHud(false, this.oceanWave.getWaveDistance(this.astronautCtrl.position.z), null, null);
+      this.syncHud(false, this.oceanWave.getWaveDistance(this.astronautCtrl.position.z), null, null, 'none');
       return;
     }
 
     const dt = Math.min(rawDt, 0.05);
     this.elapsedTime += dt;
 
-    // Gather WASD + Shift input
+    // Gather WASD + Shift + Touch Virtual Joystick input
+    const keyFwd = (this.keys.has('KeyW') || this.keys.has('ArrowUp') ? 1 : 0) - (this.keys.has('KeyS') || this.keys.has('ArrowDown') ? 1 : 0);
+    const keyRight = (this.keys.has('KeyD') || this.keys.has('ArrowRight') ? 1 : 0) - (this.keys.has('KeyA') || this.keys.has('ArrowLeft') ? 1 : 0);
     const input = {
-      fwd: (this.keys.has('KeyW') || this.keys.has('ArrowUp') ? 1 : 0) - (this.keys.has('KeyS') || this.keys.has('ArrowDown') ? 1 : 0),
-      right: (this.keys.has('KeyD') || this.keys.has('ArrowRight') ? 1 : 0) - (this.keys.has('KeyA') || this.keys.has('ArrowLeft') ? 1 : 0),
-      sprint: this.keys.has('ShiftLeft') || this.keys.has('ShiftRight'),
+      fwd: THREE.MathUtils.clamp(keyFwd + this.touchControls.fwd, -1, 1),
+      right: THREE.MathUtils.clamp(keyRight + this.touchControls.right, -1, 1),
+      sprint: this.keys.has('ShiftLeft') || this.keys.has('ShiftRight') || this.touchControls.sprint,
     };
 
-    const { promptText, promptSub } = this.updateGameplay(dt);
+    const { promptText, promptSub, interactKind } = this.updateGameplay(dt);
 
-    // Advance interactive launch sequence (hold SPACE/W to spool thrust fast; CASE auto-spools after 1.4s!)
+    // Advance interactive launch sequence (hold SPACE/W or touch FULL THRUST to spool thrust fast; CASE auto-spools after 1.4s!)
     let launchProgress = 0;
     let launchGlow = 0;
     if (this.phase === 'launching') {
-      const manualThrust = this.keys.has('Space') || this.keys.has('KeyW');
+      const manualThrust = this.keys.has('Space') || this.keys.has('KeyW') || this.touchControls.thrustHeld;
       if (manualThrust) {
         this.director.launchSpool = Math.min(1, this.director.launchSpool + dt * 0.72);
       } else if (this.launchTime > 1.4) {
@@ -1646,7 +1836,7 @@ class GameApp {
       this.lastTriangles = this.renderer.info.render.triangles;
       this.renderer.info.autoReset = true;
 
-      this.syncHud(sheltered, waveDistW, promptText, promptSub);
+      this.syncHud(sheltered, waveDistW, promptText, promptSub, interactKind);
       return;
     }
 
@@ -1745,10 +1935,16 @@ class GameApp {
     this.lastTriangles = this.renderer.info.render.triangles;
     this.renderer.info.autoReset = true;
 
-    this.syncHud(sheltered, waveDist, promptText, promptSub);
+    this.syncHud(sheltered, waveDist, promptText, promptSub, interactKind);
   };
 
-  private syncHud(sheltered: boolean, waveDist: number, promptText: string | null, promptSub: string | null): void {
+  private syncHud(
+    sheltered: boolean,
+    waveDist: number,
+    promptText: string | null,
+    promptSub: string | null,
+    interactKind: InteractKind
+  ): void {
     // Sync HUD (1 hour on Miller's Planet = 7 years on Earth -> 1 minute = 0.1167 Earth years, displayed dramatically at 7.0 yrs/hr = ~0.117 yrs/min)
     const installedCountNow = this.getInstalledCount();
     const earthYearsLost = (this.missionElapsed / 3600) * 7.0;
@@ -1759,7 +1955,7 @@ class GameApp {
     const emergencyThreshold = Math.min(45, this.missionDuration * 0.25);
     const warnWin = Math.max(1, Math.min(65, this.missionDuration * 0.35));
 
-    this.hud.update({
+    const hudState = {
       phase: this.phase,
       paused: this.paused,
       missionDuration: this.missionDuration,
@@ -1774,7 +1970,7 @@ class GameApp {
       carriedPartId: this.carriedPartId,
       parts: this.salvageObjects.map((s) => ({
         id: s.def.id,
-        status: s.installed ? 'installed' : s.carried ? 'carried' : 'scattered',
+        status: s.installed ? ('installed' as const) : s.carried ? ('carried' as const) : ('scattered' as const),
         x: s.group.position.x,
         y: s.group.position.y,
         z: s.group.position.z,
@@ -1799,10 +1995,15 @@ class GameApp {
       missionRank: this.director.computeRank(this.missionElapsed, installedCountNow, this.missionDuration),
       promptText,
       promptSubtext: promptSub,
+      interactKind,
       repairProgress: activeRepairProgress,
       subtitle: this.subtitleText,
       compassYaw: this.cameraCtrl.yaw,
       markers: this.phase === 'playing' ? this.buildCompassMarkers() : [],
+      firstPerson: this.cameraCtrl.firstPerson,
+      touchMode: this.touchControls.isActive(),
+      touchModePref: this.touchControls.getPref(),
+      touchSensitivity: this.touchControls.getSensitivity(),
       quality: this.quality,
       wireframe: this.wireframe,
       muted: this.audio.isMuted(),
@@ -1815,7 +2016,10 @@ class GameApp {
       finalElapsed: this.missionElapsed,
       escapeAltitude: this.ranger.root.position.y,
       waveWarningLevel: THREE.MathUtils.clamp((warnWin - this.timeRemaining) / warnWin, 0, 1),
-    });
+    };
+
+    this.hud.update(hudState);
+    this.touchControls.syncState(hudState);
   }
 
   private installDebugBridge(): void {
@@ -1909,6 +2113,9 @@ class GameApp {
       setHudVisible: (v: boolean) => this.hud.setVisible(v),
       setFirstPerson: (fp: boolean) => {
         this.cameraCtrl.firstPerson = fp;
+      },
+      setTouchMode: (enabled: boolean) => {
+        this.touchControls.setForceActive(enabled);
       },
       getGaitTelemetry: () => this.astronautCtrl.getGaitTelemetry(),
       getNearestPartPos: () => {
