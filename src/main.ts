@@ -1467,10 +1467,13 @@ class GameApp {
         strength: this.director.surgeStrength,
       }
     );
-    const waveShadow = this.oceanWave.shadowFactor;
+    const waveShadow = this.oceanWave.shadowFactor; // exact sin^2(waveSubtendAngle) ∈ [0, 1]
     const eclipse = this.oceanWave.eclipseFactor;
     const eclipseRim = this.oceanWave.eclipseRim;
-    const atmosShadow = THREE.MathUtils.clamp(waveShadow * 0.55 + eclipse * 0.45, 0, 1);
+    // Overcast daylight ambient with natural eye/camera exposure adaptation:
+    // ~0.88 at 2km eclipse, >=0.72 even when wave looms right overhead (never turns black!)
+    const ambientFactor = THREE.MathUtils.clamp((1 - waveShadow * 0.22) * (1 - eclipse * 0.10), 0.72, 1.0);
+    const atmosShadow = 1.0 - ambientFactor;
     const drawDown = this.oceanWave.getDrawDownFactor();
 
     // Update Astronaut Kimodo SOMA-77 physics, contralateral gait, & continuous dual-ankle wakes!
@@ -1518,24 +1521,19 @@ class GameApp {
       !this.cameraCtrl.hasOverride()
     );
 
-    // Physically unified scene lighting driven by Gargantua eclipse + wave sky-hemisphere occlusion:
-    // 1. Direct Gargantua key light & cast shadows warm briefly at grazing partial eclipse, then vanish in full eclipse
-    const eclipseClear = Math.pow(Math.max(0, 1 - eclipse), 1.35);
-    const baseSunIntensity = THREE.MathUtils.lerp(3.10, 1.35, waveShadow);
-    this.sunLight.intensity = baseSunIntensity * eclipseClear;
-    this.sunLight.shadow.intensity = eclipseClear;
+    // First-principles two-light scene lighting:
+    // Source A — Gargantua Directional Key Light: directly proportional to visible accretion disk fraction (1 - eclipse)
+    const gargVis = Math.max(0, 1 - eclipse);
+    this.sunLight.intensity = 3.20 * gargVis;
+    this.sunLight.shadow.intensity = gargVis;
     this.sunLight.color.copy(this.sunClearColor).lerp(this.sunEclipseColor, eclipseRim * 0.65);
 
-    // 2. Overcast sky hemisphere & ground bounce cool and darken gently (stays legible overcast daylight, never night!)
-    this.hemiLight.intensity = THREE.MathUtils.lerp(0.68, 0.48, atmosShadow);
-    this.hemiLight.color.copy(this.hemiSkyClear).lerp(this.hemiSkyDark, atmosShadow);
-    this.hemiLight.groundColor.copy(this.hemiGroundClear).lerp(this.hemiGroundDark, atmosShadow);
-
-    // 3. Back-sky diffuse fill (+Z behind player) keeps shadowed hulls/suit readable in overcast daylight
-    this.fillLight.intensity = THREE.MathUtils.lerp(0.34, 0.26, atmosShadow);
-
-    // 4. Modulate PMREM environment IBL & scene fog so PBR Ranger/debris/astronaut match overcast eclipse daylight
-    this.scene.environmentIntensity = THREE.MathUtils.lerp(1.0, 0.64, atmosShadow);
+    // Source B — Overcast Sky Hemisphere Ambient + IBL: stays bright, crisp overcast daylight even when wave looms close!
+    this.hemiLight.intensity = 0.76 * ambientFactor;
+    this.hemiLight.color.copy(this.hemiSkyClear).lerp(this.hemiSkyDark, eclipse * 0.35 + waveShadow * 0.15);
+    this.hemiLight.groundColor.copy(this.hemiGroundClear).lerp(this.hemiGroundDark, eclipse * 0.25 + waveShadow * 0.15);
+    this.fillLight.intensity = 0.38 * ambientFactor;
+    this.scene.environmentIntensity = Math.max(0.74, ambientFactor);
     if (this.scene.fog instanceof THREE.FogExp2) {
       computeEclipsedHorizonColor(waveShadow, eclipse, this.tmpFogColor);
       this.scene.fog.color.copy(this.tmpFogColor);
@@ -1689,13 +1687,18 @@ class GameApp {
     this.oceanWave.uniforms.uReflMatrix.value.multiplyMatrices(this.reflBiasMatrix, this.reflMatrixTmp);
 
     // Keep sky dome centered on mirrored camera & strictly clip y < 0
+    // CRITICAL: Unbind uReflectionTex while rendering INTO reflectionTarget to avoid WebGL2/Metal feedback loop!
     this.sky.mesh.position.copy(this.reflectionCamera.position);
     this.oceanWave.uniforms.uClipWater.value = 1.0;
+    this.oceanWave.uniforms.uReflectionTex.value = null;
+    this.oceanWave.uniforms.uHasReflTex.value = 0;
     this.renderer.clippingPlanes = [this.waterClipPlane];
     this.renderer.setRenderTarget(this.reflectionTarget);
     this.renderer.clear();
     this.renderer.render(this.scene, this.reflectionCamera);
     this.oceanWave.uniforms.uClipWater.value = 0.0;
+    this.oceanWave.uniforms.uReflectionTex.value = this.reflectionTarget.texture;
+    this.oceanWave.uniforms.uHasReflTex.value = 1;
 
     // --- PASS B: UNDERWATER-CLIPPED DEPTH REFRACTION (strictly clips y > 0.06 -> ZERO above-water bleed!) ---
     this.sky.mesh.position.copy(this.camera.position);

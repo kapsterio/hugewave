@@ -9,22 +9,25 @@ export const SHARED_FOG_DENSITY = 0.00044;
 export const GARGANTUA_DIR = new THREE.Vector3(0.165, 0.315, -0.935).normalize();
 
 /**
- * Shared horizon fog color formula (exact match to SkyGargantua & UnifiedOceanWave GLSL)
- * so scene.fog, sky horizon lock, and ocean/wave aerial perspective stay 100% unified across eclipse states.
+ * First-principles horizon in-scattering color:
+ *  - skyAO = 1 - 0.5 * sin^2(waveSubtendAngle) ∈ [0.5, 1.0] (exact cosine-weighted open sky fraction)
+ *  - eclipse ∈ [0, 1] (only removes direct Gargantua forward-scatter; overcast sky dome stays ~82-92% bright!)
  */
 export function computeEclipsedHorizonColor(
-  atmosShadow: number,
+  skyOcclusion: number,
   eclipse: number,
   target: THREE.Color
 ): THREE.Color {
-  const gloom = Math.min(1, Math.max(0, atmosShadow * 0.55 + eclipse * 0.45));
-  const shadeR = 1.0 + (0.68 - 1.0) * gloom;
-  const shadeG = 1.0 + (0.75 - 1.0) * gloom;
-  const shadeB = 1.0 + (0.82 - 1.0) * gloom;
+  // Real overcast daylight + human-eye/IMAX exposure adaptation:
+  // Stays bright readable overcast steel-blue (~0.88 at 2km eclipse, >=0.72 even right under the wall!)
+  const ambient = Math.max(0.72, Math.min(1.0, (1.0 - skyOcclusion * 0.22) * (1.0 - eclipse * 0.10)));
+  const coolR = ambient * (1.0 - eclipse * 0.05);
+  const coolG = ambient * (1.0 - eclipse * 0.015);
+  const coolB = ambient * (1.0 + eclipse * 0.03);
   target.setRGB(
-    SKY_HORIZON_COLOR.r * shadeR,
-    SKY_HORIZON_COLOR.g * shadeG,
-    SKY_HORIZON_COLOR.b * shadeB
+    SKY_HORIZON_COLOR.r * coolR,
+    SKY_HORIZON_COLOR.g * coolG,
+    SKY_HORIZON_COLOR.b * coolB
   );
   return target;
 }
@@ -123,15 +126,16 @@ void main() {
   vec3 dir = normalize(vWorldDir);
   float elev = clamp(dir.y, 0.0, 1.0);
 
-  // Moody IMAX overcast gradient: luminous pale steel horizon -> dark brooding storm zenith
-  float skyGloom = clamp(uWaveShadow * 0.55 + uEclipse * 0.45, 0.0, 1.0);
-  vec3 horizBase = mix(uHorizonColor, uHorizonColor * vec3(0.68, 0.75, 0.82), skyGloom);
-  vec3 zenithBase = mix(uZenithColor, uZenithColor * vec3(0.70, 0.77, 0.84), skyGloom);
+  // First-principles overcast sky dome (stays legible cool overcast daylight even when wave looms close!)
+  float ambient = clamp((1.0 - uWaveShadow * 0.22) * (1.0 - uEclipse * 0.10), 0.72, 1.0);
+  vec3 coolTint = vec3(1.0 - uEclipse * 0.05, 1.0 - uEclipse * 0.015, 1.0 + uEclipse * 0.03);
+  vec3 horizBase = uHorizonColor * ambient * coolTint;
+  vec3 zenithBase = uZenithColor * ambient * coolTint;
   vec3 col = mix(horizBase, zenithBase, pow(elev, 0.50));
 
-  // Directional storm gloom toward the oncoming mega-wave (-Z)
-  float waveSide = (1.0 - smoothstep(-1.0, 0.4, dir.z)) * (1.0 - elev * 0.50);
-  col = mix(col, col * vec3(0.78, 0.84, 0.90), waveSide * (0.28 + skyGloom * 0.30));
+  // Subtle storm cloud thickening toward the oncoming wave (-Z)
+  float waveSide = (1.0 - smoothstep(-1.0, 0.4, dir.z)) * (1.0 - elev * 0.55);
+  col = mix(col, col * vec3(0.84, 0.88, 0.93), waveSide * (0.24 + uWaveShadow * 0.22));
 
   // Compute volumetric storm clouds first
   float cloudDensity = 0.0;
@@ -156,16 +160,16 @@ void main() {
   float cloudClearMask = smoothstep(0.045, 0.20, gAng);
   cloudDensity *= mix(0.18, 1.0, cloudClearMask);
 
-  // Layer the brooding storm cloudscape FIRST (behind Gargantua's atmospheric veil)
+  // Layer the overcast storm cloudscape FIRST (behind Gargantua's atmospheric veil)
   if (dir.y > 0.005) {
     float horizonBlend = smoothstep(0.025, 0.24, dir.y);
-    vec3 bellyDark = mix(vec3(0.20, 0.26, 0.32), vec3(0.13, 0.18, 0.24), skyGloom * 0.72);
-    vec3 edgeLight = mix(vec3(0.76, 0.82, 0.86), vec3(0.48, 0.56, 0.64), skyGloom * 0.68);
-    // Warm cloud-underside rim scatter when Gargantua grazes the crest
-    float gargCloudRim = exp(-gAng * 5.2) * (1.0 - uEclipse * 0.55 + uEclipseRim * 0.45);
+    vec3 bellyDark = vec3(0.20, 0.26, 0.32) * ambient * coolTint;
+    vec3 edgeLight = vec3(0.76, 0.82, 0.86) * ambient * coolTint;
+    // Warm cloud-underside forward scatter around Gargantua (diminishes cleanly when eclipsed, glows on rim!)
+    float gargCloudRim = exp(-gAng * 5.2) * (1.0 - uEclipse * 0.65 + uEclipseRim * 0.45);
     edgeLight += vec3(0.20, 0.16, 0.10) * gargCloudRim;
     vec3 cloudCol = mix(bellyDark, edgeLight, cloudLight);
-    col = mix(col, cloudCol, cloudDensity * 0.72 * horizonBlend);
+    col = mix(col, cloudCol, cloudDensity * 0.70 * horizonBlend);
   }
 
   // Relativistic Schwarzschild Geodesic Black Hole — Gargantua (Interstellar Miller's Planet look)
@@ -280,10 +284,14 @@ void main() {
     }
   }
 
-  // Horizon haze lock matching ocean/wave fog color identically
-  float mistLock = 1.0 - smoothstep(-0.02, 0.075, dir.y);
-  vec3 finalHorizon = mix(uHorizonColor, uHorizonColor * vec3(0.68, 0.75, 0.82), skyGloom);
-  col = mix(col, finalHorizon, mistLock);
+  // Horizon haze lock matching ocean/wave fog color identically above horizon;
+  // below horizon (dir.y < 0, only sampled by reflection blur/perturbation beneath y=0)
+  // transition to deep water tone so planar reflection NEVER leaks bright sky at the wave base!
+  float mistLock = 1.0 - smoothstep(-0.005, 0.075, dir.y);
+  col = mix(col, horizBase, mistLock);
+  float subHorizon = 1.0 - smoothstep(-0.020, 0.002, dir.y);
+  vec3 deepWaterFloor = vec3(0.016, 0.036, 0.048) * ambient * coolTint;
+  col = mix(col, deepWaterFloor, subHorizon);
 
   gl_FragColor = vec4(col, 1.0);
 }
