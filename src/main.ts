@@ -31,7 +31,7 @@ import {
 } from './types';
 import { createTextureLibrary } from './utils/textures';
 import { WorldWetnessUniforms } from './utils/wetness';
-import { SkyGargantua, SKY_HORIZON_COLOR, GARGANTUA_DIR } from './world/SkyGargantua';
+import { SkyGargantua, SKY_HORIZON_COLOR, GARGANTUA_DIR, computeEclipsedHorizonColor } from './world/SkyGargantua';
 import { WaterSimulation } from './world/WaterSimulation';
 import { UnifiedOceanWave } from './world/UnifiedOceanWave';
 import { DebrisField } from './world/DebrisField';
@@ -188,8 +188,9 @@ const CINEMATIC_GRADE_SHADER = {
         col = mix(col, vec3(0.76, 0.82, 0.86), breathMask * 0.18);
       }
 
-      // Very subtle sea-mist lens wash when wave draws very close
-      col = mix(col, vec3(0.74, 0.80, 0.84), uMist * (0.14 + (1.0 - vig) * 0.22));
+      // Subtle sea-mist lens wash when wave draws very close (overcast slate — never bright white nor pitch black!)
+      vec3 lensMistCol = mix(vec3(0.62, 0.68, 0.73), vec3(0.30, 0.38, 0.46), uWaveShadow);
+      col = mix(col, lensMistCol, uMist * (0.04 + (1.0 - vig) * 0.09));
 
       // Authentic multi-scale tri-channel luminance-weighted silver-halide film grain!
       float lum = dot(col, vec3(0.2126, 0.7152, 0.0722));
@@ -232,6 +233,13 @@ class GameApp {
   private readonly sunLight: THREE.DirectionalLight;
   private readonly hemiLight: THREE.HemisphereLight;
   private readonly fillLight: THREE.DirectionalLight;
+  private readonly tmpFogColor = new THREE.Color();
+  private readonly sunClearColor = new THREE.Color(0xffe9cc);
+  private readonly sunEclipseColor = new THREE.Color(0xffc98f);
+  private readonly hemiSkyClear = new THREE.Color(0xc8d8e4);
+  private readonly hemiSkyDark = new THREE.Color(0x90a8bc);
+  private readonly hemiGroundClear = new THREE.Color(0x16212a);
+  private readonly hemiGroundDark = new THREE.Color(0x111c26);
 
   private readonly textures;
   private readonly worldWetness: WorldWetnessUniforms = {
@@ -1461,6 +1469,8 @@ class GameApp {
     );
     const waveShadow = this.oceanWave.shadowFactor;
     const eclipse = this.oceanWave.eclipseFactor;
+    const eclipseRim = this.oceanWave.eclipseRim;
+    const atmosShadow = THREE.MathUtils.clamp(waveShadow * 0.55 + eclipse * 0.45, 0, 1);
     const drawDown = this.oceanWave.getDrawDownFactor();
 
     // Update Astronaut Kimodo SOMA-77 physics, contralateral gait, & continuous dual-ankle wakes!
@@ -1508,14 +1518,29 @@ class GameApp {
       !this.cameraCtrl.hasOverride()
     );
 
-    // Only Gargantua's direct light & cast shadows are cut off by the eclipse;
-    // all diffuse ambient/sky/environment lights remain untouched.
-    const eclipseClear = Math.pow(Math.max(0, 1 - eclipse), 1.15);
-    const baseSunIntensity = THREE.MathUtils.lerp(3.10, 0.72, waveShadow);
+    // Physically unified scene lighting driven by Gargantua eclipse + wave sky-hemisphere occlusion:
+    // 1. Direct Gargantua key light & cast shadows warm briefly at grazing partial eclipse, then vanish in full eclipse
+    const eclipseClear = Math.pow(Math.max(0, 1 - eclipse), 1.35);
+    const baseSunIntensity = THREE.MathUtils.lerp(3.10, 1.35, waveShadow);
     this.sunLight.intensity = baseSunIntensity * eclipseClear;
     this.sunLight.shadow.intensity = eclipseClear;
+    this.sunLight.color.copy(this.sunClearColor).lerp(this.sunEclipseColor, eclipseRim * 0.65);
 
-    this.hemiLight.intensity = THREE.MathUtils.lerp(0.68, 0.36, waveShadow);
+    // 2. Overcast sky hemisphere & ground bounce cool and darken gently (stays legible overcast daylight, never night!)
+    this.hemiLight.intensity = THREE.MathUtils.lerp(0.68, 0.48, atmosShadow);
+    this.hemiLight.color.copy(this.hemiSkyClear).lerp(this.hemiSkyDark, atmosShadow);
+    this.hemiLight.groundColor.copy(this.hemiGroundClear).lerp(this.hemiGroundDark, atmosShadow);
+
+    // 3. Back-sky diffuse fill (+Z behind player) keeps shadowed hulls/suit readable in overcast daylight
+    this.fillLight.intensity = THREE.MathUtils.lerp(0.34, 0.26, atmosShadow);
+
+    // 4. Modulate PMREM environment IBL & scene fog so PBR Ranger/debris/astronaut match overcast eclipse daylight
+    this.scene.environmentIntensity = THREE.MathUtils.lerp(1.0, 0.64, atmosShadow);
+    if (this.scene.fog instanceof THREE.FogExp2) {
+      computeEclipsedHorizonColor(waveShadow, eclipse, this.tmpFogColor);
+      this.scene.fog.color.copy(this.tmpFogColor);
+    }
+
     // Texel-snapped shadow camera centered on player/ship area
     const snap = 1.0;
     const sx = Math.round(this.astronautCtrl.position.x / snap) * snap;
@@ -1554,7 +1579,7 @@ class GameApp {
 
     this.ranger.update(this.elapsedTime, this.getInstalledCount(), launchProgress);
     this.particles.update(dt);
-    this.waterSplashes.update(this.elapsedTime, waveShadow);
+    this.waterSplashes.update(this.elapsedTime, atmosShadow, eclipse);
 
     // Accumulate gentle helmet visor droplet wetness + dynamic EVA suit wetness from wading & surges
     const targetWet = Math.max(0.32, this.waterSplashes.visorWetnessImpulse * 0.95 + waveShadow * 0.55);
@@ -1598,7 +1623,7 @@ class GameApp {
       m.visible = this.carriedPartId !== null && !this.astronautCtrl.isRepairing && m === this.carriedMeshes.get(this.carriedPartId);
     }
 
-    this.sky.update(this.elapsedTime, waveShadow, this.camera.position);
+    this.sky.update(this.elapsedTime, waveShadow, this.camera.position, eclipse, eclipseRim);
 
     // Ensure camera matrixWorld is strictly current BEFORE planar reflection & refraction!
     this.camera.updateMatrixWorld(true);
@@ -1697,15 +1722,15 @@ class GameApp {
     }
 
     // Post-grade & optical EVA helmet visor update
+    const waveDist = this.oceanWave.getWaveDistance(this.astronautCtrl.position.z);
     this.gradePass.uniforms.uTime.value = this.elapsedTime;
-    this.gradePass.uniforms.uWaveShadow.value = waveShadow;
-    this.gradePass.uniforms.uMist.value = Math.max(0, (waveShadow - 0.35) / 0.65);
+    this.gradePass.uniforms.uWaveShadow.value = atmosShadow;
+    this.gradePass.uniforms.uMist.value = THREE.MathUtils.clamp((420 - waveDist) / 360, 0, 1);
     this.gradePass.uniforms.uFirstPerson.value = inFP ? 1.0 : 0.0;
     this.gradePass.uniforms.uVisorWetness.value = this.visorWetness;
     this.gradePass.uniforms.uExertion.value = 1.0 - this.astronautCtrl.stamina;
 
     // Audio mix
-    const waveDist = this.oceanWave.getWaveDistance(this.astronautCtrl.position.z);
     const waveProx = THREE.MathUtils.clamp(1 - waveDist / 1600, 0, 1);
     this.audio.update(waveProx, this.phase === 'playing', this.astronautCtrl.isRepairing);
 

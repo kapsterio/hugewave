@@ -67,6 +67,7 @@ precision highp float;
 uniform vec3 uHorizonColor;
 uniform vec3 uGargantuaDir;
 uniform float uWaveShadow;
+uniform float uEclipse;
 
 varying vec2 vUv;
 varying float vAge;
@@ -113,11 +114,11 @@ void main() {
   float alpha = radial * wisp * lifeEnv * vMaxAlpha;
   if (alpha < 0.008) discard;
 
-  // Sunlit cool ocean-mist shading matching sky atmosphere
+  // Sunlit cool ocean-mist shading matching sky atmosphere & eclipse shadow
   vec3 V = normalize(cameraPosition - vWorldPos);
-  float sunBack = pow(max(0.0, dot(-V, normalize(uGargantuaDir))), 3.0) * 0.25;
+  float sunBack = pow(max(0.0, dot(-V, normalize(uGargantuaDir))), 3.0) * 0.25 * clamp(1.0 - uEclipse, 0.0, 1.0);
   vec3 mistBase = mix(vec3(0.76, 0.82, 0.86), uHorizonColor * 1.08, 0.45);
-  mistBase *= mix(1.0, 0.62, uWaveShadow * 0.48);
+  mistBase *= mix(1.0, 0.68, uWaveShadow * 0.72);
   vec3 col = mistBase + vec3(0.95, 0.93, 0.88) * sunBack;
 
   gl_FragColor = vec4(col, alpha);
@@ -182,6 +183,7 @@ precision highp float;
 uniform vec3 uHorizonColor;
 uniform vec3 uGargantuaDir;
 uniform float uWaveShadow;
+uniform float uEclipse;
 
 varying vec2 vUv;
 varying float vAge;
@@ -202,8 +204,8 @@ void main() {
 
   vec3 waterBody = mix(uHorizonColor * 0.65, vec3(0.86, 0.92, 0.96), h * 0.65 + 0.22);
   waterBody = mix(waterBody, vec3(0.28, 0.36, 0.42), rim * 0.42);
-  waterBody += vec3(1.0, 0.98, 0.92) * glint * 0.85;
-  waterBody *= mix(1.0, 0.64, uWaveShadow * 0.48);
+  waterBody += vec3(1.0, 0.98, 0.92) * glint * 0.85 * mix(0.38, 1.0, clamp(1.0 - uEclipse, 0.0, 1.0));
+  waterBody *= mix(1.0, 0.70, uWaveShadow * 0.72);
 
   float alpha = pow(1.0 - r2, 1.15) * (1.0 - smoothstep(0.70, 1.0, vAge)) * clamp(0.42 + vSpeed * 0.05, 0.42, 0.84);
   gl_FragColor = vec4(waterBody, alpha);
@@ -255,6 +257,7 @@ export class WaterSplashSystem {
       uHorizonColor: { value: horizonColor.clone() },
       uGargantuaDir: { value: gargantuaDir.clone() },
       uWaveShadow: { value: 0 },
+      uEclipse: { value: 0 },
     };
     const mMat = new THREE.ShaderMaterial({
       vertexShader: MIST_VERT,
@@ -285,6 +288,7 @@ export class WaterSplashSystem {
       uHorizonColor: { value: horizonColor.clone() },
       uGargantuaDir: { value: gargantuaDir.clone() },
       uWaveShadow: { value: 0 },
+      uEclipse: { value: 0 },
     };
     const dMat = new THREE.ShaderMaterial({
       vertexShader: DROP_VERT,
@@ -506,12 +510,14 @@ export class WaterSplashSystem {
     (this.dropMesh.geometry.attributes.aDropMeta as THREE.InstancedBufferAttribute).needsUpdate = true;
   }
 
-  public update(time: number, waveShadow: number): void {
+  public update(time: number, waveShadow: number, eclipse = 0): void {
     this.currentTime = time;
     this.mistUniforms.uTime.value = time;
     this.mistUniforms.uWaveShadow.value = waveShadow;
+    this.mistUniforms.uEclipse.value = eclipse;
     this.dropUniforms.uTime.value = time;
     this.dropUniforms.uWaveShadow.value = waveShadow;
+    this.dropUniforms.uEclipse.value = eclipse;
     this.visorWetnessImpulse = Math.max(0, this.visorWetnessImpulse - 0.008);
     this.flushAttributes();
   }

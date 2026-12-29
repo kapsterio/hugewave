@@ -8,6 +8,27 @@ export const SHARED_FOG_DENSITY = 0.00044;
 /** Iconic Miller's Planet elevation (~18.4°) high in the upper-right sky, well above the horizon & wave. */
 export const GARGANTUA_DIR = new THREE.Vector3(0.165, 0.315, -0.935).normalize();
 
+/**
+ * Shared horizon fog color formula (exact match to SkyGargantua & UnifiedOceanWave GLSL)
+ * so scene.fog, sky horizon lock, and ocean/wave aerial perspective stay 100% unified across eclipse states.
+ */
+export function computeEclipsedHorizonColor(
+  atmosShadow: number,
+  eclipse: number,
+  target: THREE.Color
+): THREE.Color {
+  const gloom = Math.min(1, Math.max(0, atmosShadow * 0.55 + eclipse * 0.45));
+  const shadeR = 1.0 + (0.68 - 1.0) * gloom;
+  const shadeG = 1.0 + (0.75 - 1.0) * gloom;
+  const shadeB = 1.0 + (0.82 - 1.0) * gloom;
+  target.setRGB(
+    SKY_HORIZON_COLOR.r * shadeR,
+    SKY_HORIZON_COLOR.g * shadeG,
+    SKY_HORIZON_COLOR.b * shadeB
+  );
+  return target;
+}
+
 const SKY_VERTEX_SHADER = /* glsl */ `
 varying vec3 vWorldDir;
 void main() {
@@ -25,6 +46,8 @@ uniform vec3 uHorizonColor;
 uniform vec3 uZenithColor;
 uniform vec3 uGargantuaDir;
 uniform float uWaveShadow;
+uniform float uEclipse;
+uniform float uEclipseRim;
 
 vec2 hash22(vec2 p) {
   p = vec2(dot(p, vec2(127.1, 311.7)), dot(p, vec2(269.5, 183.3)));
@@ -101,11 +124,14 @@ void main() {
   float elev = clamp(dir.y, 0.0, 1.0);
 
   // Moody IMAX overcast gradient: luminous pale steel horizon -> dark brooding storm zenith
-  vec3 col = mix(uHorizonColor, uZenithColor, pow(elev, 0.50));
+  float skyGloom = clamp(uWaveShadow * 0.55 + uEclipse * 0.45, 0.0, 1.0);
+  vec3 horizBase = mix(uHorizonColor, uHorizonColor * vec3(0.68, 0.75, 0.82), skyGloom);
+  vec3 zenithBase = mix(uZenithColor, uZenithColor * vec3(0.70, 0.77, 0.84), skyGloom);
+  vec3 col = mix(horizBase, zenithBase, pow(elev, 0.50));
 
   // Directional storm gloom toward the oncoming mega-wave (-Z)
-  float waveSide = (1.0 - smoothstep(-1.0, 0.4, dir.z)) * (1.0 - elev * 0.55);
-  col = mix(col, col * vec3(0.74, 0.80, 0.87), waveSide * (0.36 + uWaveShadow * 0.45));
+  float waveSide = (1.0 - smoothstep(-1.0, 0.4, dir.z)) * (1.0 - elev * 0.50);
+  col = mix(col, col * vec3(0.78, 0.84, 0.90), waveSide * (0.28 + skyGloom * 0.30));
 
   // Compute volumetric storm clouds first
   float cloudDensity = 0.0;
@@ -133,8 +159,11 @@ void main() {
   // Layer the brooding storm cloudscape FIRST (behind Gargantua's atmospheric veil)
   if (dir.y > 0.005) {
     float horizonBlend = smoothstep(0.025, 0.24, dir.y);
-    vec3 bellyDark = mix(vec3(0.19, 0.25, 0.31), vec3(0.10, 0.15, 0.20), uWaveShadow * 0.68);
-    vec3 edgeLight = mix(vec3(0.76, 0.82, 0.86), vec3(0.44, 0.51, 0.58), uWaveShadow * 0.58);
+    vec3 bellyDark = mix(vec3(0.20, 0.26, 0.32), vec3(0.13, 0.18, 0.24), skyGloom * 0.72);
+    vec3 edgeLight = mix(vec3(0.76, 0.82, 0.86), vec3(0.48, 0.56, 0.64), skyGloom * 0.68);
+    // Warm cloud-underside rim scatter when Gargantua grazes the crest
+    float gargCloudRim = exp(-gAng * 5.2) * (1.0 - uEclipse * 0.55 + uEclipseRim * 0.45);
+    edgeLight += vec3(0.20, 0.16, 0.10) * gargCloudRim;
     vec3 cloudCol = mix(bellyDark, edgeLight, cloudLight);
     col = mix(col, cloudCol, cloudDensity * 0.72 * horizonBlend);
   }
@@ -156,11 +185,14 @@ void main() {
     vec2 p = vec2(tx * ct + ty * st, -tx * st + ty * ct);
 
     float rScr = length(p);
-    float atmosFade = smoothstep(0.03, 0.16, dir.y) * (1.0 - uWaveShadow * 0.38);
+    float atmosFade = smoothstep(0.03, 0.16, dir.y) * (1.0 - uWaveShadow * 0.28);
 
     // Soft wide warm-champagne atmospheric scattering glow scaled proportionally to Gargantua
-    float mistBreak = exp(-rScr * 6.0) * 0.11;
-    float halo = exp(-rScr * 14.5) * 0.30 + exp(-rScr * 6.0) * 0.10;
+    // Broad mist-break dims when eclipsed, while tight corona glow persists brightly during partial eclipse!
+    float wideClear = clamp(1.0 - uEclipse * 0.82, 0.12, 1.0);
+    float coronaBoost = 1.0 + uEclipseRim * 0.55;
+    float mistBreak = exp(-rScr * 6.0) * 0.11 * wideClear;
+    float halo = exp(-rScr * 14.5) * 0.32 * coronaBoost + exp(-rScr * 6.0) * 0.10 * wideClear;
     col += (vec3(1.0, 0.99, 0.96) * mistBreak + vec3(1.0, 0.89, 0.74) * halo) * atmosFade;
 
     // Tight elliptical bounding box so 98%+ of skybox pixels skip geodesic integration
@@ -250,7 +282,7 @@ void main() {
 
   // Horizon haze lock matching ocean/wave fog color identically
   float mistLock = 1.0 - smoothstep(-0.02, 0.075, dir.y);
-  vec3 finalHorizon = mix(uHorizonColor, uHorizonColor * vec3(0.68, 0.74, 0.81), uWaveShadow * 0.52);
+  vec3 finalHorizon = mix(uHorizonColor, uHorizonColor * vec3(0.68, 0.75, 0.82), skyGloom);
   col = mix(col, finalHorizon, mistLock);
 
   gl_FragColor = vec4(col, 1.0);
@@ -265,6 +297,8 @@ export class SkyGargantua {
     uZenithColor: { value: THREE.Color };
     uGargantuaDir: { value: THREE.Vector3 };
     uWaveShadow: { value: number };
+    uEclipse: { value: number };
+    uEclipseRim: { value: number };
   };
   private envTarget: THREE.WebGLRenderTarget | null = null;
 
@@ -275,6 +309,8 @@ export class SkyGargantua {
       uZenithColor: { value: SKY_ZENITH_COLOR.clone() },
       uGargantuaDir: { value: GARGANTUA_DIR.clone() },
       uWaveShadow: { value: 0 },
+      uEclipse: { value: 0 },
+      uEclipseRim: { value: 0 },
     };
 
     const geo = new THREE.SphereGeometry(4800, 48, 32);
@@ -344,9 +380,17 @@ export class SkyGargantua {
     }
   }
 
-  public update(time: number, waveShadow: number, cameraPos: THREE.Vector3): void {
+  public update(
+    time: number,
+    waveShadow: number,
+    cameraPos: THREE.Vector3,
+    eclipse = 0,
+    eclipseRim = 0
+  ): void {
     this.uniforms.uTime.value = time;
     this.uniforms.uWaveShadow.value = waveShadow;
+    this.uniforms.uEclipse.value = eclipse;
+    this.uniforms.uEclipseRim.value = eclipseRim;
     this.mesh.position.copy(cameraPos);
   }
 
