@@ -1,123 +1,15 @@
-import {
-  ACOUSTIC_ZONE_IDS,
-  ACOUSTIC_ZONES,
-  AcousticZoneId,
-  AcousticZoneWeights,
-  SpatialAudioContext,
-  computeAcousticZoneWeights,
-} from './AcousticSpaces';
-import {
-  ALL_LAYERS_ON,
-  AllSoundId,
-  ContinuousAmbientGraph,
-  ContinuousWeldGraph,
-  FAR_SOUND_CATALOG,
-  FarSoundId,
-  LayerMask,
-  SOUND_CATALOG,
-  SfxId,
-  SharedNoiseBuffers,
-  SynthBuses,
-  createAmbientBedGraph,
-  createSharedNoiseBuffers,
-  createSynthBusGraph,
-  createWeldLoopGraph,
-  triggerLayeredSound,
-} from './SoundRecipes';
-
-interface AudioManifest {
-  provider: 'webaudio' | 'elevenlabs+webaudio';
-  samples: Partial<Record<SfxId, { url: string; mix?: number }>>;
-}
-
-/**
- * Shuffle-bag variation picker guaranteeing we cycle through all variations
- * without ever playing the exact same variation twice in a row.
- */
-class VariationDeck {
-  private bag: number[] = [];
-  private last = -1;
-
-  constructor(private readonly count: number) {}
-
-  public next(): number {
-    if (this.count <= 1) return 0;
-    if (this.bag.length === 0) {
-      for (let i = 0; i < this.count; i++) this.bag.push(i);
-      for (let i = this.bag.length - 1; i > 0; i--) {
-        const j = Math.floor(Math.random() * (i + 1));
-        const tmp = this.bag[i];
-        this.bag[i] = this.bag[j];
-        this.bag[j] = tmp;
-      }
-      // Prevent back-to-back repeat across bag refill boundary
-      if (this.bag[this.bag.length - 1] === this.last && this.bag.length > 1) {
-        const swap = this.bag[0];
-        this.bag[0] = this.bag[this.bag.length - 1];
-        this.bag[this.bag.length - 1] = swap;
-      }
-    }
-    const picked = this.bag.pop()!;
-    this.last = picked;
-    return picked;
-  }
-}
-
-export interface AudioEngineOptions {
-  withAnalyser?: boolean;
-  startAmbientOnUnlock?: boolean;
-  masterLevel?: number;
-}
-
-/**
- * Layered, spatially-reactive Web Audio engine for Miller's Planet — Tidal Escape.
- * Every sound combines 4 layers (click, body, low end, location-aware convolution echo),
- * draws from >= 4 authored variations, and rides atop a living bed of glacial wind and
- * sparse far-away horizon sounds.
- */
+/** Procedural Web Audio API soundscape honoring Interstellar's iconic Miller's Planet tension. */
 export class AudioEngine {
   private ctx: AudioContext | null = null;
-  private buses: SynthBuses | null = null;
-  private noise: SharedNoiseBuffers | null = null;
-  private ambient: ContinuousAmbientGraph | null = null;
-  private weldLoop: ContinuousWeldGraph | null = null;
-
-  private readonly decks = new Map<AllSoundId, VariationDeck>();
-  private readonly externalSamples = new Map<SfxId, { buffer: AudioBuffer; mix: number }>();
-  private readonly options: Required<AudioEngineOptions>;
-
+  private masterGain: GainNode | null = null;
+  private oceanGain: GainNode | null = null;
+  private droneGain: GainNode | null = null;
+  private weldGain: GainNode | null = null;
+  private noiseBuffer: AudioBuffer | null = null;
+  private lastTickTime = 0;
   private muted = false;
   private paused = false;
   private started = false;
-  private ambientEnabled = true;
-  private lastTickTime = 0;
-  private nextFarSoundTime = 0;
-  private lastFarSoundIdx = -1;
-
-  private layerMask: LayerMask = { ...ALL_LAYERS_ON };
-  private forcedZone: AcousticZoneId | null = null;
-  private dominantZone: AcousticZoneId = 'open_ocean';
-  private zoneWeights: AcousticZoneWeights = {
-    open_ocean: 1,
-    ranger_hull: 0,
-    debris_field: 0,
-    wave_shadow: 0,
-  };
-
-  constructor(opts: AudioEngineOptions = {}) {
-    this.options = {
-      withAnalyser: opts.withAnalyser ?? false,
-      startAmbientOnUnlock: opts.startAmbientOnUnlock ?? true,
-      masterLevel: opts.masterLevel ?? 0.88,
-    };
-
-    for (const entry of SOUND_CATALOG) {
-      this.decks.set(entry.id, new VariationDeck(entry.variations));
-    }
-    for (const entry of FAR_SOUND_CATALOG) {
-      this.decks.set(entry.id, new VariationDeck(entry.variations));
-    }
-  }
 
   public unlock(): void {
     if (this.started) {
@@ -127,85 +19,80 @@ export class AudioEngine {
       return;
     }
     try {
-      const AC =
-        window.AudioContext ||
-        (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+      const AC = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
       if (!AC) return;
-
       const ctx = new AC();
       this.ctx = ctx;
 
-      const buses = createSynthBusGraph(ctx, this.dominantZone, this.options.withAnalyser);
-      buses.masterOut.gain.value = this.muted ? 0 : this.options.masterLevel;
-      this.buses = buses;
+      const master = ctx.createGain();
+      master.gain.value = this.muted ? 0 : 0.48;
+      master.connect(ctx.destination);
+      this.masterGain = master;
 
-      const noise = createSharedNoiseBuffers(ctx);
-      this.noise = noise;
+      // Create reusable white/pink-ish noise buffer
+      const buf = ctx.createBuffer(1, ctx.sampleRate * 2, ctx.sampleRate);
+      const data = buf.getChannelData(0);
+      let b0 = 0;
+      for (let i = 0; i < data.length; i++) {
+        const white = Math.random() * 2 - 1;
+        b0 = 0.96 * b0 + white * 0.04;
+        data[i] = b0 * 6.5;
+      }
+      this.noiseBuffer = buf;
 
-      this.ambient = createAmbientBedGraph(ctx, buses, noise, ctx.currentTime);
-      this.ambientEnabled = this.options.startAmbientOnUnlock;
-      this.ambient.bedMasterGain.gain.value = this.ambientEnabled ? 1.0 : 0.0;
+      // 1. Continuous distant mega-wave rumble & mineral surf
+      const oceanSrc = ctx.createBufferSource();
+      oceanSrc.buffer = buf;
+      oceanSrc.loop = true;
+      const oceanFilter = ctx.createBiquadFilter();
+      oceanFilter.type = 'lowpass';
+      oceanFilter.frequency.value = 180;
+      const oceanGain = ctx.createGain();
+      oceanGain.gain.value = 0.14;
+      oceanSrc.connect(oceanFilter).connect(oceanGain).connect(master);
+      oceanSrc.start();
+      this.oceanGain = oceanGain;
 
-      this.weldLoop = createWeldLoopGraph(ctx, buses, noise, ctx.currentTime);
+      // 2. Subtle C-minor pipe-organ tension drone
+      const droneGain = ctx.createGain();
+      droneGain.gain.value = 0.035;
+      droneGain.connect(master);
+      for (const freq of [65.41, 98.0, 155.56]) {
+        const osc = ctx.createOscillator();
+        osc.type = 'sawtooth';
+        osc.frequency.value = freq;
+        const filt = ctx.createBiquadFilter();
+        filt.type = 'lowpass';
+        filt.frequency.value = 240;
+        osc.connect(filt).connect(droneGain);
+        osc.start();
+      }
+      this.droneGain = droneGain;
 
-      this.lastTickTime = ctx.currentTime;
-      this.nextFarSoundTime = ctx.currentTime + 3.2 + Math.random() * 3.5;
+      // 3. Continuous arc-welding sizzle bed (muted unless welding)
+      const weldSrc = ctx.createBufferSource();
+      weldSrc.buffer = buf;
+      weldSrc.loop = true;
+      const weldFilter = ctx.createBiquadFilter();
+      weldFilter.type = 'bandpass';
+      weldFilter.frequency.value = 2600;
+      weldFilter.Q.value = 1.4;
+      const weldGain = ctx.createGain();
+      weldGain.gain.value = 0;
+      weldSrc.connect(weldFilter).connect(weldGain).connect(master);
+      weldSrc.start();
+      this.weldGain = weldGain;
+
       this.started = true;
-
-      this.applyLayerMaskToBuses();
-      this.applyZoneWeightsToBuses(0.02);
-      void this.loadOptionalExternalSamples();
     } catch {
-      // Headless or restricted audio environments fail cleanly
+      // Headless or restricted audio environments fail silently
     }
-  }
-
-  private async loadOptionalExternalSamples(): Promise<void> {
-    if (!this.ctx) return;
-    try {
-      const res = await fetch('/audio/manifest.json', { cache: 'no-cache' });
-      if (!res.ok) return;
-      const manifest = (await res.json()) as AudioManifest;
-      if (!manifest.samples) return;
-
-      const entries = Object.entries(manifest.samples) as Array<
-        [SfxId, { url: string; mix?: number }]
-      >;
-      await Promise.all(
-        entries.map(async ([id, info]) => {
-          if (!info?.url || !this.ctx) return;
-          try {
-            const audioRes = await fetch(info.url);
-            if (!audioRes.ok) return;
-            const arr = await audioRes.arrayBuffer();
-            const decoded = await this.ctx.decodeAudioData(arr);
-            this.externalSamples.set(id, { buffer: decoded, mix: info.mix ?? 0.45 });
-          } catch {
-            // Fall back smoothly to WebAudio layer
-          }
-        })
-      );
-    } catch {
-      // Pure WebAudio mode
-    }
-  }
-
-  public getLoadedExternalSamples(): SfxId[] {
-    return Array.from(this.externalSamples.keys());
-  }
-
-  public getAnalyser(): AnalyserNode | null {
-    return this.buses?.analyser ?? null;
   }
 
   public setMuted(m: boolean): void {
     this.muted = m;
-    if (this.buses && this.ctx) {
-      this.buses.masterOut.gain.setTargetAtTime(
-        m ? 0 : this.options.masterLevel,
-        this.ctx.currentTime,
-        0.04
-      );
+    if (this.masterGain && this.ctx) {
+      this.masterGain.gain.setTargetAtTime(m ? 0 : 0.48, this.ctx.currentTime, 0.05);
     }
   }
 
@@ -225,266 +112,220 @@ export class AudioEngine {
     }
   }
 
-  public setLayerMask(mask: Partial<LayerMask>): void {
-    this.layerMask = { ...this.layerMask, ...mask };
-    this.applyLayerMaskToBuses();
-  }
-
-  public getLayerMask(): LayerMask {
-    return { ...this.layerMask };
-  }
-
-  private applyLayerMaskToBuses(): void {
-    if (!this.buses || !this.ctx) return;
-    const now = this.ctx.currentTime;
-    const dryEnabled = this.layerMask.click || this.layerMask.body || this.layerMask.low;
-    this.buses.dryBus.gain.setTargetAtTime(dryEnabled ? 1.0 : 0.0, now, 0.015);
-    this.buses.reverbReturn.gain.setTargetAtTime(this.layerMask.echo ? 1.0 : 0.0, now, 0.015);
-  }
-
-  public setForcedAcousticZone(zone: AcousticZoneId | null): void {
-    this.forcedZone = zone;
-    if (zone) {
-      this.dominantZone = zone;
-      for (const zid of ACOUSTIC_ZONE_IDS) {
-        this.zoneWeights[zid] = zid === zone ? 1 : 0;
-      }
-      this.applyZoneWeightsToBuses(0.06);
-    }
-  }
-
-  public getActiveZone(): AcousticZoneId {
-    return this.dominantZone;
-  }
-
-  public getZoneWeights(): AcousticZoneWeights {
-    return { ...this.zoneWeights };
-  }
-
-  private applyZoneWeightsToBuses(timeConstant = 0.16): void {
-    if (!this.buses || !this.ctx) return;
-    const now = this.ctx.currentTime;
-    for (const zid of ACOUSTIC_ZONE_IDS) {
-      const targetGain = this.zoneWeights[zid] * ACOUSTIC_ZONES[zid].wetGain;
-      this.buses.zoneGains[zid].gain.setTargetAtTime(targetGain, now, timeConstant);
-    }
-  }
-
-  public setAmbientEnabled(enabled: boolean): void {
-    this.ambientEnabled = enabled;
-    if (this.ambient && this.ctx) {
-      this.ambient.bedMasterGain.gain.setTargetAtTime(enabled ? 1.0 : 0.0, this.ctx.currentTime, 0.12);
-    }
-  }
-
-  public setAmbientParameters(waveProximity: number, isPlaying = true, sheltered = false): void {
-    if (!this.ambient || !this.ctx) return;
-    const now = this.ctx.currentTime;
-    const prox = Math.max(0, Math.min(1, waveProximity));
-    const windShelterScale = sheltered ? 0.62 : 1.0;
-
-    // Quiet living wind swells subtly with wave pressure, softens when sheltered behind Ranger/debris
-    this.ambient.windGain.gain.setTargetAtTime(
-      (0.036 + prox * 0.042) * windShelterScale,
-      now,
-      0.22
-    );
-    this.ambient.windFilter.frequency.setTargetAtTime(
-      360 + prox * 380 + (sheltered ? -90 : 0),
-      now,
-      0.25
-    );
-    this.ambient.whistleGain.gain.setTargetAtTime(
-      (0.008 + prox * 0.014) * windShelterScale,
-      now,
-      0.25
-    );
-
-    // Distant ocean surf + approaching mega-wave low rumble
-    this.ambient.oceanGain.gain.setTargetAtTime(0.046 + prox * 0.145, now, 0.18);
-    this.ambient.oceanFilter.frequency.setTargetAtTime(140 + prox * 155, now, 0.22);
-
-    // Subtle C-minor pipe-organ tension drone
-    this.ambient.droneGain.gain.setTargetAtTime(
-      isPlaying ? 0.010 + prox * 0.024 : 0.008,
-      now,
-      0.35
-    );
-  }
-
-  public setWeldLoopActive(active: boolean): void {
-    if (!this.weldLoop || !this.ctx) return;
-    this.weldLoop.setActive(active, this.ctx.currentTime);
-  }
-
-  /**
-   * Per-frame audio update: updates location-aware echo crossfade, living wind/ocean bed,
-   * welding arc loop, 1.25s Miller's Planet chrono tick, and sparse far-away horizon sounds.
-   */
-  public update(
-    waveProximity: number,
-    isPlaying: boolean,
-    isWelding: boolean,
-    spatial?: SpatialAudioContext
-  ): void {
-    if (this.paused || !this.ctx || !this.buses || !this.ambient || !this.weldLoop) return;
+  public update(waveProximity: number, isPlaying: boolean, isWelding: boolean): void {
+    if (this.paused || !this.ctx || !this.oceanGain || !this.droneGain || !this.weldGain) return;
     const now = this.ctx.currentTime;
 
-    // 1. Update location-based acoustic space echo weights
-    if (spatial && !this.forcedZone) {
-      const { weights, dominant } = computeAcousticZoneWeights(spatial);
-      this.zoneWeights = weights;
-      this.dominantZone = dominant;
-      this.applyZoneWeightsToBuses(0.18);
-    }
+    this.oceanGain.gain.setTargetAtTime(0.12 + waveProximity * 0.58, now, 0.15);
+    this.droneGain.gain.setTargetAtTime(isPlaying ? 0.03 + waveProximity * 0.095 : 0.025, now, 0.35);
+    this.weldGain.gain.setTargetAtTime(isWelding ? 0.24 + Math.random() * 0.12 : 0, now, 0.03);
 
-    // 2. Update living wind / ocean / drone bed + continuous weld loop
-    this.setAmbientParameters(waveProximity, isPlaying, spatial?.sheltered ?? false);
-    this.weldLoop.setActive(isWelding, now);
-
-    // 3. Iconic 1.25-second Miller's Planet time-dilation tick
+    // Iconic 1.25-second Miller's Planet time-dilation tick
     if (isPlaying && now - this.lastTickTime >= 1.25) {
       this.lastTickTime = now;
-      this.playById('tick');
-    }
-
-    // 4. Sparse far-away horizon sounds so silence never sounds broken
-    if (this.ambientEnabled && now >= this.nextFarSoundTime) {
-      this.nextFarSoundTime = now + 4.4 + Math.random() * 5.8;
-      this.triggerRandomFarSound(waveProximity);
+      this.playTick();
     }
   }
 
-  private triggerRandomFarSound(waveProximity: number): void {
-    const ids: FarSoundId[] = ['far_creak', 'far_spark', 'far_lap', 'far_groan', 'far_beacon'];
-    // Weight horizon groan slightly higher when wave is closer
-    let idx = Math.floor(Math.random() * ids.length);
-    if (waveProximity > 0.55 && Math.random() < 0.35) {
-      idx = 3; // far_groan
-    }
-    if (idx === this.lastFarSoundIdx) {
-      idx = (idx + 1 + Math.floor(Math.random() * (ids.length - 1))) % ids.length;
-    }
-    this.lastFarSoundIdx = idx;
-    const pan = (Math.random() < 0.5 ? -1 : 1) * (0.35 + Math.random() * 0.52);
-    this.playFarSound(ids[idx], undefined, pan);
+  private playTick(): void {
+    if (!this.ctx || !this.masterGain) return;
+    const now = this.ctx.currentTime;
+    const osc = this.ctx.createOscillator();
+    const g = this.ctx.createGain();
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(1450, now);
+    osc.frequency.exponentialRampToValueAtTime(180, now + 0.04);
+    g.gain.setValueAtTime(0.14, now);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 0.055);
+    osc.connect(g).connect(this.masterGain);
+    osc.start(now);
+    osc.stop(now + 0.06);
   }
 
-  /**
-   * Direct play by catalog sound ID (used by gameplay wrappers & soundboard).
-   * Picks the next variation from the no-repeat shuffle deck unless explicitly overridden.
-   */
-  public playById(
-    id: SfxId,
-    variationIndex?: number,
-    extra: { intensity?: number; pan?: number } = {}
-  ): number {
-    if (!this.ctx || !this.buses || !this.noise) return -1;
-    if (this.ctx.state === 'suspended' && !this.paused) {
-      void this.ctx.resume();
-    }
-    const deck = this.decks.get(id);
-    const vIdx = variationIndex !== undefined ? variationIndex : (deck?.next() ?? 0);
-    const ext = this.externalSamples.get(id);
-
-    // If user isolated ONLY the echo layer on the soundboard, still drive the source layers
-    // into echoSend while keeping dryBus muted!
-    const effectiveMask: LayerMask =
-      !this.layerMask.click && !this.layerMask.body && !this.layerMask.low && this.layerMask.echo
-        ? ALL_LAYERS_ON
-        : this.layerMask;
-
-    triggerLayeredSound(this.ctx, this.buses, this.noise, id, this.ctx.currentTime, {
-      variationIndex: vIdx,
-      intensity: extra.intensity,
-      pan: extra.pan,
-      layerMask: effectiveMask,
-      externalSample: ext?.buffer ?? null,
-      externalMix: ext?.mix,
-    });
-    return vIdx;
-  }
-
-  public playFarSound(id: FarSoundId, variationIndex?: number, pan?: number): number {
-    if (!this.ctx || !this.buses || !this.noise) return -1;
-    const deck = this.decks.get(id);
-    const vIdx = variationIndex !== undefined ? variationIndex : (deck?.next() ?? 0);
-    triggerLayeredSound(this.ctx, this.buses, this.noise, id, this.ctx.currentTime, {
-      variationIndex: vIdx,
-      pan,
-      layerMask:
-        !this.layerMask.click && !this.layerMask.body && !this.layerMask.low && this.layerMask.echo
-          ? ALL_LAYERS_ON
-          : this.layerMask,
-    });
-    return vIdx;
-  }
-
-  // --- Gameplay Event Methods (exact-frame synchronous triggers!) ---
-
-  public playFootstep(speed: number, isLeftFoot?: boolean): void {
-    const intensity = Math.max(0.25, Math.min(1.0, speed / 7.8));
-    const pan = isLeftFoot === undefined ? undefined : isLeftFoot ? -0.14 : 0.14;
-    this.playById('footstep', undefined, { intensity, pan });
+  public playFootstep(speed: number): void {
+    if (!this.ctx || !this.masterGain || !this.noiseBuffer) return;
+    const now = this.ctx.currentTime;
+    const src = this.ctx.createBufferSource();
+    src.buffer = this.noiseBuffer;
+    const f = this.ctx.createBiquadFilter();
+    f.type = 'bandpass';
+    f.frequency.value = 480 + Math.random() * 340;
+    f.Q.value = 1.1;
+    const g = this.ctx.createGain();
+    const amp = Math.min(0.24, 0.06 + speed * 0.02);
+    g.gain.setValueAtTime(amp, now);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 0.18);
+    src.connect(f).connect(g).connect(this.masterGain);
+    src.start(now, Math.random() * 1.4, 0.2);
   }
 
   public playPickup(): void {
-    this.playById('pickup');
+    if (!this.ctx || !this.masterGain) return;
+    const now = this.ctx.currentTime;
+    const osc = this.ctx.createOscillator();
+    const g = this.ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(280, now);
+    osc.frequency.exponentialRampToValueAtTime(520, now + 0.14);
+    g.gain.setValueAtTime(0.18, now);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 0.18);
+    osc.connect(g).connect(this.masterGain);
+    osc.start(now);
+    osc.stop(now + 0.2);
   }
 
   public playInstallComplete(): void {
-    this.playById('install_complete');
-  }
-
-  public playClampCutComplete(): void {
-    this.playById('clamp_cut_complete');
+    if (!this.ctx || !this.masterGain) return;
+    const now = this.ctx.currentTime;
+    for (const [freq, delay] of [[523.25, 0], [659.25, 0.09], [783.99, 0.18]] as const) {
+      const osc = this.ctx.createOscillator();
+      const g = this.ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.value = freq;
+      g.gain.setValueAtTime(0.001, now + delay);
+      g.gain.linearRampToValueAtTime(0.16, now + delay + 0.02);
+      g.gain.exponentialRampToValueAtTime(0.001, now + delay + 0.36);
+      osc.connect(g).connect(this.masterGain);
+      osc.start(now + delay);
+      osc.stop(now + delay + 0.4);
+    }
   }
 
   public playLaunchIgnition(): void {
-    this.playById('launch_ignition');
+    if (!this.ctx || !this.masterGain || !this.noiseBuffer) return;
+    const now = this.ctx.currentTime;
+    const src = this.ctx.createBufferSource();
+    src.buffer = this.noiseBuffer;
+    src.loop = true;
+    const f = this.ctx.createBiquadFilter();
+    f.type = 'lowpass';
+    f.frequency.setValueAtTime(160, now);
+    f.frequency.exponentialRampToValueAtTime(1400, now + 3.0);
+    const g = this.ctx.createGain();
+    g.gain.setValueAtTime(0.05, now);
+    g.gain.linearRampToValueAtTime(0.75, now + 1.2);
+    g.gain.exponentialRampToValueAtTime(0.02, now + 8.5);
+    src.connect(f).connect(g).connect(this.masterGain);
+    src.start(now);
+    src.stop(now + 8.6);
   }
 
-  public playWaveWipeout(): void {
-    this.playById('wave_wipeout');
-  }
-
+  /** Crisp underwater hydro-sonar acoustic ping + harmonic return echo. */
   public playSonarPing(): void {
-    this.playById('sonar_ping');
+    if (!this.ctx || !this.masterGain) return;
+    const now = this.ctx.currentTime;
+    for (const [freq, delay, amp] of [[1180, 0, 0.20], [1760, 0.04, 0.09], [880, 0.34, 0.08]] as const) {
+      const osc = this.ctx.createOscillator();
+      const g = this.ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(freq, now + delay);
+      osc.frequency.exponentialRampToValueAtTime(freq * 0.92, now + delay + 0.55);
+      g.gain.setValueAtTime(0.001, now + delay);
+      g.gain.linearRampToValueAtTime(amp, now + delay + 0.015);
+      g.gain.exponentialRampToValueAtTime(0.001, now + delay + 0.62);
+      osc.connect(g).connect(this.masterGain);
+      osc.start(now + delay);
+      osc.stop(now + delay + 0.65);
+    }
   }
 
+  /** Heavy metallic EVA magnetic boot clamp locking into mineral seabed. */
   public playBootLock(locked: boolean): void {
-    this.playById(locked ? 'boot_lock' : 'boot_unlock');
+    if (!this.ctx || !this.masterGain) return;
+    const now = this.ctx.currentTime;
+    const osc = this.ctx.createOscillator();
+    const g = this.ctx.createGain();
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(locked ? 190 : 125, now);
+    osc.frequency.exponentialRampToValueAtTime(locked ? 68 : 220, now + 0.09);
+    g.gain.setValueAtTime(0.24, now);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 0.11);
+    osc.connect(g).connect(this.masterGain);
+    osc.start(now);
+    osc.stop(now + 0.12);
   }
 
-  public playSurgeWarn(): void {
-    this.playById('surge_warn');
-  }
-
+  /** Deep roaring undertow wave bore impact. */
   public playSurgeImpact(braced: boolean): void {
-    this.playById(braced ? 'surge_impact_braced' : 'surge_impact_hit');
+    if (!this.ctx || !this.masterGain || !this.noiseBuffer) return;
+    const now = this.ctx.currentTime;
+    const src = this.ctx.createBufferSource();
+    src.buffer = this.noiseBuffer;
+    const f = this.ctx.createBiquadFilter();
+    f.type = 'lowpass';
+    f.frequency.setValueAtTime(braced ? 360 : 540, now);
+    f.frequency.exponentialRampToValueAtTime(95, now + 0.9);
+    const g = this.ctx.createGain();
+    g.gain.setValueAtTime(braced ? 0.34 : 0.52, now);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 0.95);
+    src.connect(f).connect(g).connect(this.masterGain);
+    src.start(now, 0, 1.0);
   }
 
+  /** Crisp high-voltage plasma arc lock strike during skill-based welding! */
   public playPerfectWeld(): void {
-    this.playById('weld_perfect');
+    if (!this.ctx || !this.masterGain) return;
+    const now = this.ctx.currentTime;
+    for (const [freq, delay] of [[680, 0], [1020, 0.055], [1360, 0.11]] as const) {
+      const osc = this.ctx.createOscillator();
+      const g = this.ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(freq, now + delay);
+      g.gain.setValueAtTime(0.18, now + delay);
+      g.gain.exponentialRampToValueAtTime(0.001, now + delay + 0.22);
+      osc.connect(g).connect(this.masterGain);
+      osc.start(now + delay);
+      osc.stop(now + delay + 0.25);
+    }
   }
 
+  /** Dull arc sputter when missing the sweet spot. */
   public playWeldSputter(): void {
-    this.playById('weld_sputter');
+    if (!this.ctx || !this.masterGain) return;
+    const now = this.ctx.currentTime;
+    const osc = this.ctx.createOscillator();
+    const g = this.ctx.createGain();
+    osc.type = 'sawtooth';
+    osc.frequency.setValueAtTime(160, now);
+    osc.frequency.exponentialRampToValueAtTime(62, now + 0.16);
+    g.gain.setValueAtTime(0.16, now);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 0.18);
+    osc.connect(g).connect(this.masterGain);
+    osc.start(now);
+    osc.stop(now + 0.20);
   }
 
+  /** Pressurized RCS suit thruster hydro-dash hiss! */
   public playDashBurst(): void {
-    this.playById('dash_burst');
+    if (!this.ctx || !this.masterGain || !this.noiseBuffer) return;
+    const now = this.ctx.currentTime;
+    const src = this.ctx.createBufferSource();
+    src.buffer = this.noiseBuffer;
+    const f = this.ctx.createBiquadFilter();
+    f.type = 'bandpass';
+    f.frequency.setValueAtTime(1250, now);
+    f.frequency.exponentialRampToValueAtTime(420, now + 0.45);
+    f.Q.value = 0.9;
+    const g = this.ctx.createGain();
+    g.gain.setValueAtTime(0.32, now);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 0.48);
+    src.connect(f).connect(g).connect(this.masterGain);
+    src.start(now, 0.2, 0.5);
   }
 
+  /** Heavy metallic throw / quench hiss. */
   public playModuleThrow(): void {
-    this.playById('module_throw');
-  }
-
-  public playModuleLand(): void {
-    this.playById('module_land');
-  }
-
-  public playQuench(): void {
-    this.playById('quench');
+    if (!this.ctx || !this.masterGain || !this.noiseBuffer) return;
+    const now = this.ctx.currentTime;
+    const src = this.ctx.createBufferSource();
+    src.buffer = this.noiseBuffer;
+    const f = this.ctx.createBiquadFilter();
+    f.type = 'bandpass';
+    f.frequency.value = 720;
+    const g = this.ctx.createGain();
+    g.gain.setValueAtTime(0.22, now);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 0.24);
+    src.connect(f).connect(g).connect(this.masterGain);
+    src.start(now, 0.4, 0.26);
   }
 }

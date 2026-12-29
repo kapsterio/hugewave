@@ -681,7 +681,6 @@ class GameApp {
         }
       },
       onSurgeWarn: (msg) => {
-        this.audio.playSurgeWarn();
         this.subtitleText = msg;
         this.subtitleTimer = 5.5;
         this.cameraCtrl.addShake(0.22);
@@ -729,7 +728,7 @@ class GameApp {
         this.subtitleTimer = 5.5;
       },
       onIgniterQuench: () => {
-        this.audio.playQuench();
+        this.audio.playModuleThrow();
         const px = this.astronautCtrl.position.x;
         const pz = this.astronautCtrl.position.z;
         this.waterSim.addDrop(px, pz, 1.15, -0.4, 0.78);
@@ -746,7 +745,7 @@ class GameApp {
         }
         this.waterSim.addDrop(x, z, 1.4, -0.58, 0.88);
         this.waterSplashes.spawnFootSplash(x, z, 0, 1, 1.45);
-        this.audio.playModuleLand();
+        this.audio.playFootstep(8.0);
       },
     };
 
@@ -1085,7 +1084,6 @@ class GameApp {
       obj.group.position.set(fx, SEABED_Y + 0.34, fz);
       this.waterSim.addDrop(fx, fz, 1.1, -0.45, 0.72);
       this.waterSplashes.spawnFootSplash(fx, fz, 0, 1, 1.25);
-      this.audio.playModuleLand();
     }
     this.setCarriedPart(null);
   }
@@ -1360,7 +1358,7 @@ class GameApp {
     // Wave impact check!
     if (this.timeRemaining <= 0) {
       this.phase = 'wiped_out';
-      this.audio.playWaveWipeout();
+      this.audio.playLaunchIgnition();
       return { promptText: null, promptSub: null, interactKind: 'none' };
     }
 
@@ -1477,7 +1475,7 @@ class GameApp {
               this.director.cutHoldProgress = 0;
               this.astronautCtrl.isRepairing = false;
               this.setCarriedPart(best.def.id);
-              this.audio.playClampCutComplete();
+              this.audio.playPerfectWeld();
               this.subtitleText = 'CASE: Structural clamp sheared! Avionics Gyro free — bring it to Port Forward Bay.';
               this.subtitleTimer = 5.0;
             }
@@ -1698,7 +1696,7 @@ class GameApp {
       this.cameraCtrl.yaw,
       this.debris.colliders,
       {
-        onFootstep: (wx, wz, dx, dz, spd, isKick) => {
+        onFootstep: (wx, wz, dx, dz, spd) => {
           const intensity = Math.min(1.5, 0.62 + spd * 0.14);
           this.waterSplashes.spawnFootSplash(
             wx,
@@ -1709,7 +1707,7 @@ class GameApp {
             (ix, iz, rad, str, foam) => this.waterSim.addDrop(ix, iz, rad, str, foam)
           );
           if (spd > 5.5) this.suitSurgeWetness = Math.min(1, this.suitSurgeWetness + 0.06);
-          this.audio.playFootstep(spd, isKick);
+          this.audio.playFootstep(spd);
         },
         onLegMove: (lx, lz, lvx, lvz, rx, rz, rvx, rvz, spd) => {
           const lSpd = Math.hypot(lvx, lvz);
@@ -1855,15 +1853,7 @@ class GameApp {
       }
       const waveDistW = this.oceanWave.getWaveDistance(this.astronautCtrl.position.z);
       const waveProxW = THREE.MathUtils.clamp(1 - waveDistW / 1600, 0, 1);
-      this.audio.update(waveProxW, this.phase === 'playing', this.astronautCtrl.isRepairing, {
-        playerX: this.astronautCtrl.position.x,
-        playerZ: this.astronautCtrl.position.z,
-        waveDistance: waveDistW,
-        waveShadow,
-        sheltered,
-        firstPerson: this.cameraCtrl.firstPerson,
-        debrisColliders: this.debris.colliders,
-      });
+      this.audio.update(waveProxW, this.phase === 'playing', this.astronautCtrl.isRepairing);
 
       this.renderer.setRenderTarget(null);
       this.renderer.clippingPlanes = [];
@@ -1962,17 +1952,9 @@ class GameApp {
     this.gradePass.uniforms.uVisorWetness.value = this.visorWetness;
     this.gradePass.uniforms.uExertion.value = 1.0 - this.astronautCtrl.stamina;
 
-    // Audio mix (with real-time location-dependent acoustic space echo!)
+    // Audio mix
     const waveProx = THREE.MathUtils.clamp(1 - waveDist / 1600, 0, 1);
-    this.audio.update(waveProx, this.phase === 'playing', this.astronautCtrl.isRepairing, {
-      playerX: this.astronautCtrl.position.x,
-      playerZ: this.astronautCtrl.position.z,
-      waveDistance: waveDist,
-      waveShadow,
-      sheltered,
-      firstPerson: this.cameraCtrl.firstPerson,
-      debrisColliders: this.debris.colliders,
-    });
+    this.audio.update(waveProx, this.phase === 'playing', this.astronautCtrl.isRepairing);
 
     // Render frame through post-processing composer and capture accurate scene draw stats
     this.renderer.info.autoReset = false;
@@ -2147,7 +2129,6 @@ class GameApp {
       triggerWipeout: () => {
         this.timeRemaining = 0;
         this.phase = 'wiped_out';
-        this.audio.playWaveWipeout();
         this.oceanWave.update(this.elapsedTime, 0, this.astronautCtrl.position, this.missionDuration, this.waterSim, 0, this.ranger.exhaustWorldPos);
       },
       setLaunchTime: (seconds: number) => {

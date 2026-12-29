@@ -8,9 +8,7 @@
     "build": "tsc --noEmit && vite build",
     "deploy": "npm run build && cf deploy ./dist",
     "preview": "vite preview --port 4173",
-    "inspect": "node scripts/inspect.mjs",
-    "audio:elevenlabs": "node scripts/generate-elevenlabs-sfx.mjs",
-    "audio:audit": "node scripts/render-and-measure-audio.mjs"
+    "inspect": "node scripts/inspect.mjs"
   },
   "dependencies": {
     "three": "^0.170.0"
